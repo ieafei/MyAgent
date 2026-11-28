@@ -44,9 +44,6 @@ from agentlab.types import ToolCallBlock, ToolDefinition, ToolResultBlock
 
 log = logging.getLogger("agentlab.tools")
 
-DEFAULT_TIMEOUT_S = 30.0
-"""单次工具调用的默认上限。读文件、跑命令都够用；真卡死就说明这次调用本身有问题。"""
-
 _TRUNCATED_HINT = (
     "\n\n[结果已截断] 原文 {total} 字符，这里只保留了头尾共 {kept} 字符。"
     "请改用该工具的分页参数（例如 read_file 的 offset / limit、grep 的匹配上限）"
@@ -75,15 +72,7 @@ class ToolRegistry:
     在注册时（服务启动时）就该炸，而不是等模型点名调到它才发现。
     """
 
-    def __init__(
-        self,
-        *,
-        timeout_s: float = DEFAULT_TIMEOUT_S,
-        max_chars: int = DEFAULT_MAX_CHARS,
-    ) -> None:
-        if timeout_s <= 0:
-            raise ValueError(f"timeout_s 必须为正数，收到 {timeout_s!r}")
-        self._timeout_s = timeout_s
+    def __init__(self, *, max_chars: int = DEFAULT_MAX_CHARS) -> None:
         self._max_chars = max_chars
         self._tools: dict[str, Tool] = {}
         # 校验器跟着工具一起建：Schema 只在注册时编译一次，调用时不再重复解析。
@@ -163,14 +152,16 @@ class ToolRegistry:
 
         # 4) 执行 + 超时 + 5) 兜异常：三类结果分开，责任归属才看得清。
         #    权限判断不在这里，见文件开头：需要审批时由工具自己 await，不经过 registry。
+        #    超时直接读工具的声明：默认值在 Tool 基类，shell 覆写成 1 小时。
+        limit = tool.tool_timeout_s
         try:
-            result = await asyncio.wait_for(tool.run(args), timeout=self._timeout_s)
+            result = await asyncio.wait_for(tool.run(args), timeout=limit)
         except ToolError as exc:
             # 意料之中的坏输入，消息本身就能指导模型换条路。
             return ToolResult.fail(str(exc))
         except TimeoutError:
             return ToolResult.fail(
-                f"{name} 执行超时（超过 {self._timeout_s:g} 秒），已放弃本次调用。"
+                f"{name} 执行超时（超过 {limit:g} 秒），已放弃本次调用。"
                 "请缩小范围或换个方式再试。"
             )
         except Exception:
@@ -231,4 +222,4 @@ def _fit(result: ToolResult, max_chars: int) -> ToolResult:
     return ToolResult(content=text + hint, is_error=result.is_error, truncated=True)
 
 
-__all__ = ["DEFAULT_TIMEOUT_S", "ToolRegistry"]
+__all__ = ["ToolRegistry"]

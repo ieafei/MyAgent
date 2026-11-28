@@ -34,27 +34,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from agentlab.tools.base import Tool, ToolError, ToolResult
-
-IGNORE_DIRS = frozenset(
-    {
-        ".git",
-        ".venv",
-        "venv",
-        "node_modules",
-        "__pycache__",
-        ".mypy_cache",
-        ".ruff_cache",
-        ".pytest_cache",
-        ".idea",
-        ".vscode",
-        "dist",
-        "build",
-    }
-)
-"""遍历时跳过的目录：依赖、缓存、版本库内部。
-
-不跳过的话，grep 一次会扫进几万个 .venv 文件，既慢又把真正的命中淹没在噪音里。
-"""
+from agentlab.tools.workspace import IGNORE_DIRS, Workspace
 
 MAX_FILE_BYTES = 2_000_000
 """单个文本文件上限（约 2 MB）。超过就请模型换策略：先 grep，再 offset/limit 局部读。"""
@@ -62,75 +42,11 @@ MAX_FILE_BYTES = 2_000_000
 MAX_READ_LINES = 2000
 MAX_LIST_ENTRIES = 200
 MAX_GREP_MATCHES = 50
-MAX_SCAN_FILES = 2000
-"""四个上限分别管：一次读的行数、列目录条目、grep 命中数、grep 扫描文件数。
+"""三个上限分别管：一次读的行数、列目录条目、grep 命中数。
 
 有上限的结果必须告诉模型"被截断了、下一步怎么缩小"，否则它会把"只看到 50 条"
 当成"只有 50 条"。
 """
-
-
-class _Workspace:
-    """一整套工具共用的根目录与路径检查。
-
-    单独一个类而不是自由函数，是因为"根目录"要跟着工具实例走：
-    同一个进程里可以同时开两个工作区（两个会话），互不影响。
-    """
-
-    def __init__(self, root: str | Path) -> None:
-        self.root = Path(root).expanduser().resolve()
-        if not self.root.is_dir():
-            raise ValueError(f"工作区根目录不存在或不是目录：{self.root}")
-
-    def display(self, path: Path) -> str:
-        """给模型看的路径：工作区内一律转成相对路径。
-
-        绝对路径更长，也会暴露本机目录结构；模型只用相对路径就够了。
-        工作区外的路径原样返回——正常流程到不了这里（resolve() 已拦越界），
-        而越界报错里确实会出现工作区根，那是排查越界必需的信息。
-        """
-        try:
-            return path.relative_to(self.root).as_posix()
-        except ValueError:  # 理论上到不了：resolve() 已经拦过越界
-            return str(path)
-
-    def resolve(self, raw: str) -> Path:
-        """相对路径按工作区解析；解析后必须仍在工作区内，否则 ToolError。
-
-        `resolve()` 会跟穿符号链接，所以"根目录里放一个指向 /etc/passwd 的软链接"
-        也会在这里被拦住——只比较字符串前缀拦不住这种。
-
-        这是**功能边界**，不是权限边界：它只回答"这个路径指向的文件在不在工作区里"，
-        不回答"该不该让模型碰"。后者见文件开头的说明。
-        """
-        if not raw.strip():
-            raise ToolError('path 不能为空；指工作区根目录请用 "."')
-        candidate = Path(raw).expanduser()
-        full = (candidate if candidate.is_absolute() else self.root / candidate).resolve()
-        try:
-            full.relative_to(self.root)
-        except ValueError:
-            raise ToolError(
-                f"路径越界：{raw!r} 解析后是 {full}，不在工作区 {self.root} 内。"
-                "请改用相对工作区的路径，例如 agentlab/types.py。"
-            ) from None
-        return full
-
-    def files(self, base: Path, pattern: str | None) -> list[Path]:
-        """base 之下符合 pattern 的文件：已跳过忽略目录、已排序、有上限。
-
-        排序是为了输出稳定：`rglob` 的顺序依赖文件系统，同样的搜索两次跑出不同顺序，
-        模型会以为工作区变了。
-        """
-        if base.is_file():
-            return [base]
-        found = [
-            path
-            for path in base.rglob(pattern or "*")
-            if path.is_file()
-            and not any(part in IGNORE_DIRS for part in path.relative_to(self.root).parts)
-        ]
-        return sorted(found)[:MAX_SCAN_FILES]
 
 
 def _get_str_arg(args: Mapping[str, object], key: str, default: str | None = None) -> str:
@@ -153,7 +69,7 @@ def _get_int_arg(args: Mapping[str, object], key: str, default: int) -> int:
     return value
 
 
-def _read_text(path: Path, workspace: _Workspace) -> str:
+def _read_text(path: Path, workspace: Workspace) -> str:
     """阻塞读：存在性 / 目录 / 大小 / 二进制 / 编码，五道检查后再解码。"""
     shown = workspace.display(path)
     if not path.exists():
@@ -185,8 +101,8 @@ def _write_text(path: Path, content: str) -> None:
 class _WorkspaceTool(Tool):
     """持有工作区的工具基类：子类只管自己的参数和行为。"""
 
-    def __init__(self, workspace: _Workspace) -> None:
-        self._ws = workspace
+    def __init__(self, workspace: Workspace) -> None:
+        self._workspace = workspace
 
 
 class ReadFile(_WorkspaceTool):
@@ -216,14 +132,14 @@ class ReadFile(_WorkspaceTool):
     }
 
     async def run(self, args: Mapping[str, object]) -> ToolResult:
-        path = self._ws.resolve(_get_str_arg(args, "path"))
+        path = self._workspace.resolve(_get_str_arg(args, "path"))
         offset = _get_int_arg(args, "offset", 1)
         limit = _get_int_arg(args, "limit", MAX_READ_LINES)
 
-        text = await asyncio.to_thread(_read_text, path, self._ws)
+        text = await asyncio.to_thread(_read_text, path, self._workspace)
         lines = text.splitlines()
         total = len(lines)
-        shown = self._ws.display(path)
+        shown = self._workspace.display(path)
 
         if total == 0:
             return ToolResult.ok(f"{shown} 是空文件（0 字节）")
@@ -265,9 +181,9 @@ class WriteFile(_WorkspaceTool):
     }
 
     async def run(self, args: Mapping[str, object]) -> ToolResult:
-        path = self._ws.resolve(_get_str_arg(args, "path"))
+        path = self._workspace.resolve(_get_str_arg(args, "path"))
         content = _get_str_arg(args, "content")
-        shown = self._ws.display(path)
+        shown = self._workspace.display(path)
 
         if path.is_dir():
             raise ToolError(f"{shown} 是目录，不能当文件写")
@@ -301,17 +217,17 @@ class EditFile(_WorkspaceTool):
     }
 
     async def run(self, args: Mapping[str, object]) -> ToolResult:
-        path = self._ws.resolve(_get_str_arg(args, "path"))
+        path = self._workspace.resolve(_get_str_arg(args, "path"))
         old = _get_str_arg(args, "old_text")
         new = _get_str_arg(args, "new_text")
-        shown = self._ws.display(path)
+        shown = self._workspace.display(path)
 
         if not old:
             raise ToolError("old_text 不能为空；要整体替换请用 write_file")
         if old == new:
             raise ToolError("old_text 与 new_text 完全一样，这次调用不会产生任何改动")
 
-        text = await asyncio.to_thread(_read_text, path, self._ws)
+        text = await asyncio.to_thread(_read_text, path, self._workspace)
         hits = text.count(old)
         if hits == 0:
             raise ToolError(
@@ -355,9 +271,9 @@ class ListFiles(_WorkspaceTool):
     }
 
     async def run(self, args: Mapping[str, object]) -> ToolResult:
-        base = self._ws.resolve(_get_str_arg(args, "path", "."))
+        base = self._workspace.resolve(_get_str_arg(args, "path", "."))
         depth = _get_int_arg(args, "depth", 2)
-        shown = self._ws.display(base)
+        shown = self._workspace.display(base)
 
         if base.is_file():
             raise ToolError(f"{shown} 是文件；看单个文件请用 read_file")
@@ -393,7 +309,7 @@ class ListFiles(_WorkspaceTool):
                 # 不该让整条 list_files 失败：跳过一个目录，比列不出其余 99 个有用。
                 return False
             for child in children:
-                rel = child.relative_to(self._ws.root).as_posix()
+                rel = child.relative_to(self._workspace.root).as_posix()
                 if child.is_dir():
                     if child.name in IGNORE_DIRS:
                         continue
@@ -410,7 +326,7 @@ class ListFiles(_WorkspaceTool):
             truncated = collect(base, 0)
         except OSError as exc:
             raise ToolError(
-                f"读目录失败：{self._ws.display(base)}（{exc.strerror}）"
+                f"读目录失败：{self._workspace.display(base)}（{exc.strerror}）"
             ) from None
         return entries, truncated
 
@@ -440,7 +356,7 @@ class Grep(_WorkspaceTool):
 
     async def run(self, args: Mapping[str, object]) -> ToolResult:
         pattern = _get_str_arg(args, "pattern")
-        base = self._ws.resolve(_get_str_arg(args, "path", "."))
+        base = self._workspace.resolve(_get_str_arg(args, "path", "."))
         glob = _get_str_arg(args, "glob", "") or None
         max_matches = _get_int_arg(args, "max_matches", MAX_GREP_MATCHES)
 
@@ -451,7 +367,7 @@ class Grep(_WorkspaceTool):
                 f"正则不合法：{exc}。要搜字面量里的特殊字符，请先转义（\\. \\[ \\]）。"
             ) from None
         if not base.exists():
-            raise ToolError(f"路径不存在：{self._ws.display(base)}")
+            raise ToolError(f"路径不存在：{self._workspace.display(base)}")
 
         hits, scanned, capped = await asyncio.to_thread(
             self._search, base, regex, glob, max_matches
@@ -477,7 +393,7 @@ class Grep(_WorkspaceTool):
     ) -> tuple[list[str], int, bool]:
         """返回 (命中行, 扫描文件数, 是否触顶)。二进制与超大文件直接跳过。"""
         hits: list[str] = []
-        files = self._ws.files(base, glob)
+        files = self._workspace.files(base, glob)
         for path in files:
             try:
                 data = path.read_bytes()
@@ -492,7 +408,7 @@ class Grep(_WorkspaceTool):
             for lineno, line in enumerate(text.splitlines(), 1):
                 if regex.search(line):
                     snippet = line.strip()[:200]  # 压缩过的单行文件可能长达几万字符
-                    hits.append(f"{self._ws.display(path)}:{lineno}: {snippet}")
+                    hits.append(f"{self._workspace.display(path)}:{lineno}: {snippet}")
                     if len(hits) >= max_matches:
                         return hits, len(files), True
         return hits, len(files), False
@@ -504,7 +420,7 @@ def make_file_tools(root: str | Path = ".") -> list[Tool]:
     返回 list[Tool] 而不是五个独立变量：调用方拿到就统一往 registry 里注册，
     不用记"这批工具有哪几个"。
     """
-    workspace = _Workspace(root)
+    workspace = Workspace(root)
     return [
         ReadFile(workspace),
         WriteFile(workspace),

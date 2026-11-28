@@ -9,15 +9,15 @@
 
 | 项 | 值 |
 |---|---|
-| 当前阶段 | **M4 进行中；最终目标已调整为「本地通用 work agent」，不只写代码**（见 goal-and-design 1.1 / 1.4）：形态是 CLI 单进程一个 REPL、会话归 session 层、`Agent` 每次 run 重建（4.14）、危险动作当场审批。**Web 壳（`main.py` + `frontend/` + `serve.sh`）已删除**，CLI 是唯一对外形态。已落地：M3 主循环 ✅、M4 `session.py` ✅ / `context.py` ✅ / **`cli.py` ✅（3.15）**；权限层已整个撤掉（`policy.py` → `PathRules` → 无，见 3.14），`.env` / `log/` 目前不设防，等 `shell` 的审批回路一起重新设计；M4 ✅（`on_event` 边跑边说，见变更记录）。下一步是 `shell` 工具、审批回路与多根授权工作区。SSE 不做 |
-| 已完成文件 | `agentlab/` 下 14 个（`__init__`、`types`、`loop`、`session`、`context`、`cli`、`llm/` 3 个、`tools/` 3 个、`tools/builtin/` 2 个）；`agentlab` 命令由 `pyproject.toml` 的 console script 提供 |
-| 可运行能力 | **`agentlab` 命令可用**（3.15）：不带参数进 REPL（一个进程一个会话，历史在内存里，`:q` 退出即丢），带一句话跑完就退出。5 个 fs 工具挂在 `-C/--root` 指定的根（默认 cwd），越界路径由 `_Workspace.resolve()` 拦下。渲染是"过程事件流 + 回答 + 账"：跑的时候就在刷（每步一行、每个工具两行：参数 / 结果字符数），结束时打 Markdown 回答和一行账（步数 / in / out / 缓存 / 耗时）；逐 token 流式不做。错误在 `_run` 里消化成人话：`StepLimitError`、`AuthError`、其他 `LLMError` 各一条，REPL 不退出。库内能力：工具并行执行、结果回填、再问一轮、读错路径会自己改用 `list_files`、`session.py` 按 `session_id` 续聊、`context.py` 按预算压历史。**工具没有权限层**：`.env`、`log/` 都能读能搜（3.14） |
+| 当前阶段 | **M5 进行中；最终目标已调整为「本地通用 work agent」，不只写代码**（见 goal-and-design 1.1 / 1.4）：形态是 CLI 单进程一个 REPL、会话归 session 层、`Agent` 每次 run 重建（4.14）、危险动作当场审批。**Web 壳（`main.py` + `frontend/` + `serve.sh`）已删除**，CLI 是唯一对外形态。已落地：M3 主循环 ✅、M4 `session.py` ✅ / `context.py` ✅ / **`cli.py` ✅（3.15）**；权限层已整个撤掉（`policy.py` → `PathRules` → 无，见 3.14），`.env` / `log/` 目前不设防，等 `shell` 的审批回路一起重新设计；M4 ✅（`on_event` 边跑边说，见变更记录）、**M5 `shell` ✅ + 审批回路 ✅（3.16）**；下一步是多根授权工作区（`--allow`）与 `http`。SSE 不做 |
+| 已完成文件 | `agentlab/` 下 15 个（`__init__`、`types`、`loop`、`session`、`context`、`cli`、`llm/` 3 个、`tools/` 3 个、`tools/builtin/` 3 个）；`agentlab` 命令由 `pyproject.toml` 的 console script 提供 |
+| 可运行能力 | **`agentlab` 命令可用**（3.15）：不带参数进 REPL（一个进程一个会话，历史在内存里，`:q` 退出即丢），带一句话跑完就退出。5 个 fs 工具 + 1 个 shell 挂在 `-C/--root` 指定的根（默认 cwd），fs 越界路径由 `_Workspace.resolve()` 拦下。渲染是"过程事件流 + 回答 + 账"：跑的时候就在刷（每步一行、每个工具两行：参数 / 结果字符数），结束时打 Markdown 回答和一行账（步数 / in / out / 缓存 / 耗时）；逐 token 流式不做。错误在 `_run` 里消化成人话：`StepLimitError`、`AuthError`、其他 `LLMError` 各一条，REPL 不退出。库内能力：工具并行执行、结果回填、再问一轮、读错路径会自己改用 `list_files`、`session.py` 按 `session_id` 续聊、`context.py` 按预算压历史。**shell 已可用**（3.16）：命令在工作区根执行，执行前把完整命令打出来问 y/N；非交互输入与无审批回调一律拒绝；超时杀整个进程组；`rm -rf /`、`sudo`、`curl \| sh` 等 6 条模式直接拒。文件工具仍无权限层：`.env`、`log/` 能读能搜（3.14），但 shell 会先问人 |
 | 测试 | 无 pytest 用例（4 个集成测试已按决定删除）；验证方式：纯逻辑文件用 `/tmp` 脚本贴真实输出，端到端用 `agentlab "..."` 真跑一条任务并贴输出 |
-| 代码规模 | 源码约 2251 行（types 278 / llm 585 / tools 442 / builtin 527 / loop 174 / session 137 / context 162 / cli 322 / 包入口 7） |
+| 代码规模 | 源码约 2607 行（types 278 / llm 585 / tools 448 / builtin 794 / loop 174 / session 137 / context 162 / cli 397 / 包入口 7） |
 | 运行环境 | WSL2 Ubuntu 24.04 · Python 3.14.4 · uv 0.13.9 · venv |
 | 依赖状态 | 已安装（httpx / rich / jsonschema / python-dotenv / ruff / mypy / types-jsonschema；`fastapi` / `uvicorn` 已从 `pyproject.toml` 移除，venv 里尚存但不再被 import；`pytest` 仍在 dev extras 里，仓库暂无测试文件） |
 
-一句话：**`agentlab` 现在能在终端里真干活了——`agentlab "把 README 前 3 行概括一下"` 它会自己调 `read_file`、回填结果、给出回答，下一句话还接得上上一句。执行期间屏幕不再静着：第几步、要调什么工具、成了没有，边跑边刷。下一步是 `shell` + 审批（M5）。**
+一句话：**`agentlab` 现在能在终端里真干活了——`agentlab "把 README 前 3 行概括一下"` 它会自己调 `read_file`、回填结果、给出回答，下一句话还接得上上一句。执行期间屏幕不再静着：第几步、要调什么工具、成了没有，边跑边刷。它也能跑命令了，但每条命令执行前都会先把完整命令摆到你面前问一句（M5 开头）。下一步是多根授权工作区与 `http`。**
 
 ---
 
@@ -793,16 +793,22 @@ README.md 前 3 行是：# MyAgent、空行，以及一句引用语……
 | M2 | `tools/` 工具系统 + 文件工具 | ✅ 完成：`base.py` / `registry.py` / `builtin/fs.py`，由 `make_file_tools()` 一次装配 |
 | M3 | `loop.py` 主循环 | ✅ 完成：`Agent.run()` 调模型 → 执行工具 → 回填 → 再调 |
 | M4 | CLI 客户端、会话、上下文、事件流 | ✅ `cli.py`（3.15）+ `events.py`（见变更记录）；审批随 `shell` 一起做（3.14） |
-| M5 | 泛化：`shell` + 多根授权工作区 + `http` | ⬜ 目标是「不只写代码」，见 goal-and-design 1.1 |
+| M5 | 泛化：`shell` + 多根授权工作区 + `http` | 🟨 `shell` + 审批 ✅（3.16）；`--allow` 与 `http` 未做。目标是「不只写代码」，见 goal-and-design 1.1 |
 | M6 | 测试、评测、可观测性 | ⬜ |
 
 ---
 
-## 5. 下一步：shell + 审批（M5）
+## 5. 下一步：多根授权与 `http`（M5 剩余）
 
-已完成：M3 的 `Agent.run()` 主循环，M4 的 `session.py`（3.9）、`context.py`（3.13）、`cli.py`（3.15）、`events.py`（见变更记录）。权限层做完又撤了，原因与方向见 3.14。剩一件事：
+已完成：M3 主循环，M4 `session.py`（3.9）/ `context.py`（3.13）/ `cli.py`（3.15）/ `events.py`，以及 M5 开头的 **`shell` + 审批（3.16）**。
 
-1. **`shell` 工具与审批回路**（M5 开头）：`await approve(cmd)` 由 CLI 实现（`input()` 问 y/n），工具只在执行前调用一次；同时定多根工作区的 CLI 形态（`--allow`）。
+1. **多根授权工作区（`--allow`）**：fs 工具现在只认一个 `-C/--root`。多根要先定"哪些根可读、哪些可写"，
+   改造点在 `_Workspace`（它只有一个 root），不在各工具。
+2. **`http` / `fetch` 工具**：没有本机副作用，不需要审批；先只做 GET + 超时 + 大小上限，
+   别一上来就做通用 HTTP 客户端。
+3. **shell 仍待补**：后台任务（`&` 与 `wait`）、危险模式清单随实际使用再补。
+
+工具侧遗留口子不变（原子写 3.12、`execute_all` 无并发上限 3.11）：
 
 工具侧遗留口子（现在已经真会执行，风险从"潜在"变"现实"）：
 
@@ -875,6 +881,7 @@ M2 进展：`tools/base.py` ✅（3.6）→ `registry.py` ✅（3.11）→ `buil
 | 2026-11-27 | **删除 Web 前后端，只保留 CLI 形态**（`main.py` 378 行、`frontend/index.html` 约 14 KB、`serve.sh` 全删；`pyproject.toml` 去掉 `fastapi` / `uvicorn`，mypy `files` 只剩 `agentlab`）。理由：目标改为本地单用户 work agent 后，HTTP 的三个卖点（远程访问、多会话复用、`/docs` 交互页）都不再需要，而代价是真的——多一层传输就多一套错误码、日志分诊和前端状态，而审批在终端里只是一个 `input()`。删后仓库暂无入口，验证改为 20 行脚本直调 `Agent.run()`（实测“读 README 前 5 行并概括”→ `steps=2`、in 2251 / out 106）；期间踩到 `load_dotenv()` 在 stdin 脚本里 `find_dotenv()` 断言失败的坑，改为显式 `.env` 路径 |
 | 2026-11-27 | **新增 `agentlab/cli.py`（322 行）：终端客户端，`agentlab` 命令可用**。REPL（一个进程一个会话、历史在内存）+ 一次性模式（`agentlab "任务"`）；回答用 `rich.Markdown`，轨迹一行一个工具调用（按 `user` 消息切本轮，不按长度），末尾一行账（步数 / in / out / 缓存 / 耗时 / 模型）；`-C` 换工作区根（不改进程 cwd）、`--max-steps`、`--model`、`-v` 打开 `[loop]`/`[think]` 日志。每个任务重建 `AsyncClient`：`asyncio.run` 每次新建 loop，换来 Ctrl-C 干净中断。实测：一次性模式 `steps=2`、多轮记住 `42`、`--max-steps 1` / 缺 key / 工作区不存在三条错误路径均无 traceback。另外发现模型会自作主张写 `MEMORY.md`，默认 system prompt 补了"不要新建记忆/笔记文件" |
 | 2026-11-27 | **新增 `agentlab/events.py`：run 过程事件，边跑边说**（`loop.py` +58 行、`cli.py` +41/-25 行、`events.py` 约 150 行）。四个事件 `StepStarted` / `AssistantReplied` / `ToolCallStarted` / `ToolCallFinished`，`type` 分别是 `step_start` / `assistant_reply` / `tool_call` / `tool_result`；字段只有标量与 `Usage`，为 4.14 R4 的 JSONL 落盘留好形状。`Agent.run(..., on_event=)` 逐个发出；`_emit` 吞掉订阅者异常只记日志（画不出来不该丢结果）。CLI 侧 `_stream_handler` 边跑边画：`· 第 N 步` / `↳ 工具 参数` / `✓ 工具 · 94 字符`，收尾 `_render` 只留回答与账，`_trail` 删除（否则轨迹会被打两遍）。两条取舍：工具结果只发 `chars` 不发正文（正文已在轨迹与会话，两个真相必然对不上）；不做逐 token 流式（要动 `LLMClient.complete` 返回类型）。验证：真实任务输出 `· 第 1 步 / ↳ read_file {...} / ✓ read_file · 94 字符 / · 第 2 步 / 回答 / 2 步 · in 2450`；REPL 两轮仍接得上历史（首轮 in 2442，第二句 in 1335）；ruff + mypy 15 文件全绿 |
+| 2026-11-28 | **新增 `agentlab/tools/builtin/shell.py`（267 行）+ 审批回路（3.16）**。`Shell` 固定 cwd 为工作区根，`create_subprocess_shell` + `start_new_session`，超时 `killpg` 连子孙进程一起杀；stdout/stderr 分开标记、退出码写头部、超长走 `truncate_output`（16k，头 0.3）。审批 `Approver` 由 CLI 注入，无回调/非 TTY 一律拒绝（fail-closed）；CLI `_approval` 打印"即将执行 $ 命令"、`to_thread` 读 y/N、每 run 一把锁串行化。`Tool.tool_timeout_s` 允许覆写，`Shell` 设 3600 秒——基类默认的 30 秒会把"人思考"算成工具超时。6 条危险模式直接拒，docstring 明确"不是安全边界"。验证：脚本 12 项（cwd / stderr / exit 3 / 无审批 / 拒绝 / 危险判断 / 正常 `rm -rf build/` 不误挡 / 超时无残留 / 截断）+ 端到端两条（非 TTY 拒绝后模型如实报告；伪 TTY 喂 y 执行 `echo hello`，2 步、退出码 0） |
 
 ### 2026-11-18 的两条调整
 

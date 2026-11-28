@@ -17,8 +17,8 @@
 
 **不做的事**：不路由、不鉴权、不做 Web。本地单用户，一个进程一个 REPL（goal-and-design 1.4）；
 落盘推迟，`Session` 现在只在内存里，但这不改变"历史归会话层所有"这个归属。
-审批也不在这里：`shell` 工具还没写，等它出现时由工具自己 `await approve(...)`，
-而不是在入口或注册表上加钩子（3.14 的教训）。
+审批**不在这里做判断**：`shell` 工具在执行前自己 `await approve(...)`，入口只提供
+"把命令打出来、读一个 y/N"的实现（`_approval`），而不是在注册表上加钩子（3.14 的教训）。
 
 **边跑边说，但只说结构，不说 token。** 过程靠 `events.py` 的四个事件实时画出来；
 模型的正文仍然整包返回，所以回答是一次性打出来的 Markdown，不是逐字冒。逐 token
@@ -31,6 +31,7 @@ import argparse
 import asyncio
 import logging
 import os
+import sys
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -54,6 +55,7 @@ from .llm.openai_compat import DEFAULT_BASE_URL, OpenAIClient
 from .loop import Agent, AgentResult, StepLimitError
 from .session import Session
 from .tools.builtin.fs import make_file_tools
+from .tools.builtin.shell import Approver, make_shell_tool
 from .tools.registry import ToolRegistry
 from .types import Message
 
@@ -61,11 +63,15 @@ log = logging.getLogger("agentlab.cli")
 
 SYSTEM_PROMPT = """你是运行在用户本机终端里的 agent，工作区根目录是 {root}。
 
-你能用的工具只有文件操作：列目录、读、按模式搜索、写、精确替换。**没有 shell，没有网络。**
-所以别承诺"我帮你跑一下测试"——跑不了就直说。
+工具分两类：
+- 文件：list_files / read_file / grep / write_file / edit_file。路径必须在工作区内。
+- shell：在工作区根目录执行一条命令（测试、构建、git、格式转换）。**每次执行前，
+  用户都会看到完整命令并要求确认**，所以命令要写完整、能独立读懂。
 
 先看清楚再动手：不确定路径就先 list_files / grep 确认，不要凭猜改文件。
+读、写、改文件优先用专用工具——它们有路径约束，报错也更清楚。
 改完用一两句话说明改了什么；失败就如实说失败，不要编造结果。
+命令被拒绝时不要原样重试，换一种做法或直接问用户。
 
 只做用户要求的事：**不要顺手新建记忆、笔记、TODO 这类文件**，也不要改与任务无关的文件。
 真要落盘，先问一句。"""
@@ -161,6 +167,7 @@ async def _ask(
     history: Sequence[Message],
     options: _Options,
     on_event: EventHandler | None = None,
+    approve: Approver | None = None,
 ) -> AgentResult:
     """跑一次任务：临时建客户端和注册表，跑完关掉。
 
@@ -173,6 +180,8 @@ async def _ask(
     registry = ToolRegistry()
     for tool in make_file_tools(options.root):
         registry.register(tool)
+    # approve 只透传，不看内容：`_ask` 的职责是"跑任务"，不该知道终端长什么样。
+    registry.register(make_shell_tool(options.root, approve))
     agent = Agent(
         client=client,
         registry=registry,
@@ -255,8 +264,17 @@ def _run(
     """跑一条任务并把结果画出来。**异常在这里消化掉**，REPL 才能活下去。"""
     started = time.perf_counter()
     try:
-        # 订阅者在 `_run` 里建：它需要 console，而 `_ask` 不该知道终端存在。
-        result = asyncio.run(_ask(text, session.messages, options, _stream_handler(console)))
+        # 订阅者与审批都在 `_run` 里建：两者都需要 console，而 `_ask` 不该知道终端存在。
+        # 每 run 各新建一个，不跨 run 复用——它们和这次 `asyncio.run()` 的循环同寿。
+        result = asyncio.run(
+            _ask(
+                text,
+                session.messages,
+                options,
+                on_event=_stream_handler(console),
+                approve=_approval(console),
+            )
+        )
     except KeyboardInterrupt:
         console.print("\n[yellow]已中断[/] [dim]历史保持中断前的状态[/]")
         return
@@ -283,6 +301,36 @@ def _run(
     # 而会话要留的是"双方交换过什么"。下一次 run 的入口会重新按预算压一遍。
     session.append(*fresh)
     _render(console, result, latency_ms)
+
+
+def _approval(console: Console) -> Approver:
+    """shell 的审批：把命令原样打出来，读一个 y/N。
+
+    每 run 新建一把锁：审批必须串行，否则 `execute_all` 并发跑两条 shell 时，两个提示会
+    同时抢 stdin。锁不能跨 run 复用——它跟着 `asyncio.run()` 的那个循环生灭。
+
+    非交互输入（管道、重定向）直接拒绝：没人能回答时，安全的默认值是"不执行"。
+    """
+    lock = asyncio.Lock()
+    interactive = sys.stdin.isatty()
+
+    async def approve(command: str, cwd: str) -> bool:
+        if not interactive:
+            console.print("[yellow]非交互输入，shell 命令已拒绝[/]")
+            return False
+        async with lock:
+            console.print()
+            console.print(
+                f"[bold]即将执行[/] [dim]{escape(cwd)}$[/] {escape(command)}",
+                highlight=False,
+            )
+            # markup=False：`[y/N]` 里的方括号会被 rich 当成样式标签吃掉，提示就只剩"允许执行吗？"
+            answer = await asyncio.to_thread(
+                console.input, "  允许执行吗？[y/N] ", markup=False
+            )
+        return answer.strip().lower() in {"y", "yes"}
+
+    return approve
 
 
 # ---------------------------------------------------------------------------

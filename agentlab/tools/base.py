@@ -98,6 +98,17 @@ class Tool(ABC):
     description: str = ""
     parameters: dict[str, object] = {}
 
+    tool_timeout_s: float = 30.0
+    """registry 包住这次调用的上限（秒），工具可覆写。
+
+    注意它**不是**工具的业务超时：`shell` 命令本身跑多久，由它的 `timeout_s` 参数
+    决定。这里管的是"这次调用最多占用主循环多久"，包含等审批、等 IO。
+    两者同名会让人以为是同一件事，所以刻意分开。
+
+    默认值放在基类而不是 registry：这个时限描述的是"一个工具调用能占多久"，
+    是工具协议的一部分；registry 只负责读取，不该再持有一份默认值。
+    """
+
     @property
     def definition(self) -> ToolDefinition:
         """给模型看的声明。registry 注册时拿它建表，发给模型前拿它编码。"""
