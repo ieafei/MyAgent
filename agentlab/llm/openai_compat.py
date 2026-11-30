@@ -6,12 +6,14 @@ Ollama 都能用，只要它们的接口是 OpenAI 那一套。
 
 结构上刻意分成两半：
 
-    encode_messages / encode_tools / decode_response   ← 编解码纯函数，不联网
-    OpenAIClient.complete                              ← 只剩发请求
+    messages_to_wire / tools_to_wire / wire_to_completion  ← 纯转换，不联网
+    OpenAIClient.complete                                 ← 只剩发请求
 
-叫 encode/decode 而不是 to_openai_xxx：源和目标在一句话里都看得见
-（我们的 Message ↔ 该协议的 JSON），而且将来 anthropic_compat 里可以复用
-同一套动词——两个适配器用同样的词，读代码不用重新学。
+名字是 `源_to_目标`，两端都写，顺序固定（源在前、目标在后）。目标按**形状**叫：
+线上的 JSON 叫 wire，磁盘上的一行叫 record（`session.py` 用的是后者）。
+不用 encode/decode：那个动词只说"要变个形状"，没说变成什么；也不用
+`to_openai_xxx`：源没进名字，方向一反过来就跟 `parse_completion` 配不成对。
+anthropic_compat 照样能复用这套名字——它的目标同样是"该协议的 wire"。
 
 因为翻译才是 bug 高发区（arguments 转义、tool_call_id 对不上、content 该是
 null 却给了空串），而纯函数用普通 assert 就能测，不需要模拟网络。
@@ -64,7 +66,7 @@ _FINISH_REASON: dict[str, StopReason] = {
 # ---------------------------------------------------------------------------
 
 
-def encode_messages(messages: Sequence[Message]) -> list[dict[str, object]]:
+def messages_to_wire(messages: Sequence[Message]) -> list[dict[str, object]]:
     """Message 列表 → OpenAI 的 messages 数组。
 
     四种角色处理方式不同：
@@ -125,7 +127,7 @@ def encode_messages(messages: Sequence[Message]) -> list[dict[str, object]]:
     return out
 
 
-def encode_tools(definitions: Sequence[ToolDefinition]) -> list[dict[str, object]]:
+def tools_to_wire(definitions: Sequence[ToolDefinition]) -> list[dict[str, object]]:
     """ToolDefinition → OpenAI 的 tools 数组。
 
     ToolDefinition 的三个字段正好等于 function 对象，所以只是套两层壳。
@@ -144,8 +146,8 @@ def encode_tools(definitions: Sequence[ToolDefinition]) -> list[dict[str, object
     ]
 
 
-def _parse_usage(raw: object) -> Usage:
-    """解析 usage，兼容 OpenAI 和 DeepSeek 的两种缓存字段写法。
+def _wire_to_usage(raw: object) -> Usage:
+    """usage 字段 → `Usage`，兼容 OpenAI 和 DeepSeek 的两种缓存字段写法。
 
     - OpenAI:          prompt_tokens_details.cached_tokens
     - DeepSeek:        prompt_cache_hit_tokens
@@ -166,7 +168,7 @@ def _parse_usage(raw: object) -> Usage:
     )
 
 
-def decode_response(data: dict[str, object], model: str) -> Completion:
+def wire_to_completion(data: dict[str, object], model: str) -> Completion:
     """响应 JSON → Completion。
 
     这里对"结构不对"要抠得细一点：一个字段缺失就在下游变成别的错误，
@@ -235,7 +237,7 @@ def decode_response(data: dict[str, object], model: str) -> Completion:
     return Completion(
         message=Message(role="assistant", content=tuple(blocks)),
         stop_reason=stop_reason,
-        usage=_parse_usage(data.get("usage")),
+        usage=_wire_to_usage(data.get("usage")),
         model=str(data.get("model") or model),
         reasoning=reasoning,
     )
@@ -309,12 +311,12 @@ class OpenAIClient(LLMClient):
         """发一轮对话。成功返回 Completion，失败抛 LLMError 的子类。"""
         payload: dict[str, object] = {
             "model": self._model,
-            "messages": encode_messages(messages),
+            "messages": messages_to_wire(messages),
             "stream": False,
         }
         if tools:
             # 注意是"有工具才加这个字段"：传空数组有些服务会报 400。
-            payload["tools"] = encode_tools(tools)
+            payload["tools"] = tools_to_wire(tools)
 
         try:
             response = await self._http.post(
@@ -344,7 +346,7 @@ class OpenAIClient(LLMClient):
         if not isinstance(data, dict):
             raise ResponseFormatError(f"响应顶层不是对象：{_preview(response.text)}")
 
-        return decode_response(data, self._model)
+        return wire_to_completion(data, self._model)
 
     async def aclose(self) -> None:
         """释放连接池。只关自己创建的 client，注入的不归我们管。"""
@@ -364,7 +366,7 @@ __all__ = [
     "DEFAULT_BASE_URL",
     "DEFAULT_MODEL",
     "OpenAIClient",
-    "decode_response",
-    "encode_messages",
-    "encode_tools",
+    "messages_to_wire",
+    "tools_to_wire",
+    "wire_to_completion",
 ]
