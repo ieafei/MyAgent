@@ -2,7 +2,7 @@
 
 > 不用任何 agent 框架，从空目录开始、逐文件手写的生产级 agent。
 
-**状态：早期开发中（M5 进行中）。`agentlab` 命令已经能用：进 REPL 或带一句话跑一次，模型要工具就并行执行、结果回填、再问一轮直到给出最终回答，下一句话还接得上上一句。执行期间边跑边说：第几步、要调什么工具、成了没有（`on_event`）。`shell` 已可用，但每条命令执行前都会把完整命令摆到你面前问 y/N（3.16）。**
+**状态：早期开发中（M5 已完成，进入 M6）。`agentlab` 命令已经能用：进 REPL 或带一句话跑一次，模型要工具就并行执行、结果回填、再问一轮直到给出最终回答，下一句话还接得上上一句。执行期间边跑边说：第几步、要调什么工具、成了没有（`on_event`）。`shell` 已可用，但每条命令执行前都会把完整命令摆到你面前问 y/N（3.16）；`fetch` 能只读抓网页（3.17）。**
 
 ---
 
@@ -60,12 +60,13 @@ $ agentlab "把 ~/Downloads 里这个月的发票合并成一个 PDF，金额汇
 | M2 | 工具系统 + 文件工具 | ✅ 5 个文件工具 + 注册表（六道守门） |
 | M3 | 主循环 | ✅ `loop.py`，多步工具调用已闭环 |
 | M4 | 会话、上下文压缩、CLI、事件流 | ✅ `session.py`、`context.py`、`cli.py`、`events.py`（边跑边说）；权限层做完又撤了，见 [3.14](docs/progress.md) |
-| M5 | 泛化：`shell` + 多根授权工作区 + `http` | ⬜ 不只写代码，见 [1.1](docs/goal-and-design.md) |
-| M6 | 测试、评测、可观测性 | ⬜ |
+| M5 | 泛化：`shell` + `fetch` | ✅ `shell`+审批（3.16）、`fetch`（3.17）；多根授权工作区（`--allow`）实现后判定不划算、已回滚，见 [变更记录](docs/progress.md) |
+| M6 | 会话落盘与 `--resume`、测试、可观测性 | 🟨 落盘层（JSONL，一会话一文件）+ CLI 接线（`--resume` / `--session` / `:sessions`）完成，测试与可观测性待做 |
 
 已完成：`types.py`（数据契约，OpenAI 格式）、`llm/`（错误分类 + OpenAI 兼容适配器）、
-`tools/`（工具协议、注册表、5 个文件工具）、`loop.py`（agent 主循环）、
-`session.py`（会话存储）、`context.py`（上下文预算）、`cli.py`（终端客户端）。
+`tools/`（工具协议、注册表、`workspace.py`、5 个文件工具 + `shell` + `fetch`）、
+`loop.py`（agent 主循环）、`session.py`（会话存储）、`context.py`（上下文预算）、
+`events.py`（过程事件）、`cli.py`（终端客户端）。
 详见 [docs/progress.md](docs/progress.md)。
 
 ## 快速开始
@@ -84,7 +85,10 @@ cp .env.example .env      # 填入 AGENTLAB_API_KEY
 装好后 `agentlab` 就在 PATH 里：
 
 ```bash
-agentlab                                    # 交互模式：一个进程一个会话，历史在内存
+agentlab                                    # 交互模式：历史落盘，下次 --resume 接上
+agentlab --resume                           # 接着最近一个会话聊
+agentlab --session demo "重构 fs.py"          # 用指定 id 的会话（没有就用这个 id 新建）
+agentlab --list-sessions                    # 只列已有会话（id、条数、更新时间），列完退出
 agentlab "把 README 前 3 行概括一下"          # 一次性模式：跑完退出
 agentlab -C ~/Downloads "整理这个月的发票"     # 换工作区根（不改你的 cwd）
 agentlab --max-steps 20 -v "重构 fs.py"       # 放宽步数 + 打开 [loop]/[think] 日志
@@ -100,7 +104,7 @@ README.md 前 3 行是：# MyAgent、空行，以及一句引用语……
 2 步 · in 2450 / out 119 · 缓存 2048 · 1434ms · deepseek-flash
 ```
 
-交互里 `:help` 看命令、`:reset` 清历史、`:q` 退出、Ctrl-C 只中断当前任务。
+交互里 `:help` 看命令、`:sessions` 列已有会话、`:reset` 换一个新会话（旧的留在磁盘）、`:q` 退出、Ctrl-C 只中断当前任务。会话文件在 `~/.agentlab/sessions/{id}.jsonl`，`AGENTLAB_SESSIONS` 可改目录。
 stdout 只有回答、轨迹、一行汇总；日志（`[loop]` / `[think]`）走 stderr。
 
 ## 文档

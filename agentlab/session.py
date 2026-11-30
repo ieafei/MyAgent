@@ -1,44 +1,73 @@
-"""文件 8：会话（按 session_id 存消息历史）。
+"""文件 8：会话（消息历史 + JSONL 落盘）。
 
-解决的问题：`/chat` 每次从空历史开始，第二句"继续改一下"没有上下文。
-**不解决**：压缩（`context.py` 的事）、持久化（重启即丢，这版是内存）、鉴权
-（任何人都能猜一个 id 接上去，单机自用够了）。
+解决的问题：一句话跑完，进程还在，下一句要接得上上一句；**进程退出后也要接得上**（`--resume`）。
 
-一个会话就是"一串消息"：
+**不解决**：压缩（`context.py` 的事）、并发（单进程一个 REPL 天然串行）、加密
+（文件里就是对话原文，和终端回滚缓冲一个级别）。
 
-- **不带锁。** 锁不是"一个会话只能有一个任务"的产品限制，而是"同一份历史不能被两个
-  任务同时改写"的技术保护。但它属于**调度方**（谁决定并发，谁负责串行），不属于数据
-  对象：CLI 单进程串行，加锁是空转；而且 `asyncio.Lock` 在首次使用时会绑定当时的事件
-  循环，CLI 每个任务一次 `asyncio.run()`，跨循环复用会直接抛 `RuntimeError`。
-  要"一个会话里并行派生多个任务"，得先把历史分叉（fork 出子会话），不是拆锁。
-- 存的是**完整消息**，包括 `assistant(tool_calls)` 和对应的 `tool` 结果。裁剪时
-  必须成对丢弃：OpenAI 协议要求每个 `tool_call` 都有配对的 `tool` 消息，只删一半
-  下一次请求就 400。
+两样东西：
+
+- `Session` —— 纯数据：一个 id 加一串消息，加两个原地操作（追加、裁剪）。**不碰磁盘。**
+- `SessionStore` —— 它们住哪儿：一个会话一个 `.jsonl` 文件，一条消息一行，只追加。
+
+存储格式（4.14 R4：按事件存，不按消息列表存）::
+
+    {"type":"message","ts":1764556800.12,
+     "message":{"role":"user","blocks":[{"type":"text","text":"读一下 README"}]}}
+
+每行带 `type`，以后加 `approval` / `snapshot` 不用迁移老文件；本版遇到不认识的
+`type` 就跳过那一行（而不是拒绝整个文件）。
+
+三条踩过的坑，写死在实现里：
+
+1. **不写 OpenAI 的 wire shape。** 协议里 `role="tool"` 没有 `is_error` 字段，照抄
+   就会丢"这个工具失败过"——`ToolResultBlock.is_error` 存在的理由就是它。所以按
+   `{"role", "blocks": [...]}` 自己存，转换只在本文件里。
+2. **坏行跳过，不整体失败。** 进程被 kill 时最后一行大概率是半截 JSON，这是常态
+   而不是异常；读回时接住 `JSONDecodeError` 记一条 warning 继续。
+3. **id 会变成文件名，所以先过白名单。** `--resume ../../etc/passwd` 不能拼出工作区
+   外的路径。
 """
 
 from __future__ import annotations
 
-import asyncio
+import json
+import logging
+import os
+import re
 import time
-from collections.abc import Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
+from typing import cast
 
-from .types import Message
+from .encodable import strip_unencodable
+from .types import Message, Role, TextBlock, ToolCallBlock, ToolResultBlock
 
-DEFAULT_MAX_SESSIONS = 100
-"""最多留多少个会话，超了淘汰最久没更新的（只淘汰当前空闲的，见 `_drop_one_session`）。"""
+log = logging.getLogger(__name__)
+
+DEFAULT_DIR = Path.home() / ".agentlab" / "sessions"
+"""默认落盘目录。环境变量 `AGENTLAB_SESSIONS` 优先于它（验证脚本与测试用）。"""
+
+DIR_ENV = "AGENTLAB_SESSIONS"
 
 DEFAULT_MAX_MESSAGES = 60
-"""单个会话最多留多少条消息。条数不是 token 的精确代理，但能把上下文关在笼子里。"""
+"""单个会话读回时最多留多少条消息。条数不是 token 的精确代理，但能把上下文关在笼子里。"""
+
+_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+"""会话 id 白名单：字母或数字开头，其后只允许字母、数字、`.`、`_`、`-`，最长 64。
+
+开头限制成字母数字，`..` 和 `.hidden` 就都进不来了；不用再单独判 `..`。
+"""
+
+_ROLES = frozenset({"system", "user", "assistant", "tool"})
 
 
 @dataclass(slots=True)
 class Session:
-    """一个会话的全部状态。
+    """一个会话的全部状态：我是哪一串消息。
 
-    会话自己只管"我是哪一串消息"；怎么持久化、谁来保证串行，都归存储层。
-    CLI 直接持有一个 `Session` 而不经过 `SessionStore`：单进程单会话，不需要那张表
-    （多会话查表、LRU 淘汰），见 goal-and-design 4.14。
+    怎么持久化归 `SessionStore`，串行归调度方（CLI 单进程串行）。这里只有数据和两个
+    原地操作，所以构造一个 `Session` 不需要磁盘、不需要事件循环，测试里能直接造。
     """
 
     id: str
@@ -62,7 +91,7 @@ class Session:
 
         1. `system` 永远不丢（它在最前，是整场对话的前提）；
         2. 丢 `assistant(tool_calls)` 时，把它后面连续的 `tool` 消息一起丢——留一半
-           就是非法历史。
+           就是非法历史，下一次请求直接 400。
         """
         preserve = 1 if self.messages and self.messages[0].role == "system" else 0
         dropped = 0
@@ -80,70 +109,199 @@ class Session:
         return dropped
 
 
+# ---------------------------------------------------------------------------
+# 转换：Message ⇄ 一行 JSON
+#
+# 命名规则：`源_to_目标`，两端都写进名字里——`_encode_block` 那种写法读者看不出
+# 编成什么，改一个参数类型就得回来看函数体。这里的目标统一叫 record：文件里的
+# 一行、一个 dict，**不叫 dict**，因为 dict 是实现细节（以后换成 dataclass 或
+# msgpack 时，函数名不该跟着改）。
+#
+# 放在这里而不是 types.py：契约文件不写序列化（working-agreement 3）。
+# ---------------------------------------------------------------------------
+
+
+def _block_to_record(block: TextBlock | ToolCallBlock | ToolResultBlock) -> dict[str, object]:
+    """一个内容块 → 它在文件里的样子。`text` / `arguments` / `content` 都先过一遍清洗。"""
+    if isinstance(block, TextBlock):
+        return {"type": "text", "text": strip_unencodable(block.text)}
+    if isinstance(block, ToolCallBlock):
+        return {
+            "type": "tool_call",
+            "id": block.id,
+            "name": block.name,
+            "arguments": strip_unencodable(block.arguments),
+        }
+    return {
+        "type": "tool_result",
+        "tool_call_id": block.tool_call_id,
+        "content": strip_unencodable(block.content),
+        "is_error": block.is_error,
+    }
+
+
+def _message_to_record(message: Message) -> dict[str, object]:
+    """一条消息 → 它在文件里的样子（`blocks` 里是内容块的 record）。"""
+    return {"role": message.role, "blocks": [_block_to_record(b) for b in message.content]}
+
+
+def _record_to_block(raw: object) -> TextBlock | ToolCallBlock | ToolResultBlock | None:
+    """一块 record → 一个内容块；不认识的类型返回 None（跳过这一块，保留同条消息的其余块）。"""
+    if not isinstance(raw, dict):
+        raise ValueError(f"内容块不是对象：{raw!r}")
+    kind = raw.get("type")
+    if kind == "text":
+        return TextBlock(text=strip_unencodable(str(raw["text"])))
+    if kind == "tool_call":
+        return ToolCallBlock(
+            id=str(raw["id"]),
+            name=str(raw["name"]),
+            arguments=strip_unencodable(str(raw["arguments"])),
+        )
+    if kind == "tool_result":
+        return ToolResultBlock(
+            tool_call_id=str(raw["tool_call_id"]),
+            content=strip_unencodable(str(raw["content"])),
+            is_error=bool(raw.get("is_error", False)),
+        )
+    log.warning("[session] 跳过未知内容块类型 %r（新版本写的？）", kind)
+    return None
+
+
+def _record_to_message(raw: object) -> Message:
+    """一条 record → 一条消息。字段缺失让它抛 KeyError，由调用方按"坏行"处理。"""
+    if not isinstance(raw, dict):
+        raise ValueError(f"消息不是对象：{raw!r}")
+    role = raw["role"]
+    if role not in _ROLES:
+        raise ValueError(f"未知角色：{role!r}")
+    blocks = [_record_to_block(b) for b in cast(list[object], raw["blocks"])]
+    return Message(role=cast(Role, role), content=tuple(b for b in blocks if b is not None))
+
+
+# ---------------------------------------------------------------------------
+# 会话目录：一个会话一个文件
+# ---------------------------------------------------------------------------
+
+
 class SessionStore:
-    """内存里的会话表。进程退出即清空，这是本版有意接受的代价。"""
+    """会话文件的读写。一个 id ↔ 一个 `{id}.jsonl`，只追加。
+
+    空会话不落文件：`open()` 只读，`save()` 才创建。否则 `--resume`（取最新）
+    会翻到一堆一个字的空壳。
+    """
 
     def __init__(
         self,
+        directory: str | Path | None = None,
         *,
-        max_sessions: int = DEFAULT_MAX_SESSIONS,
         max_messages: int = DEFAULT_MAX_MESSAGES,
     ) -> None:
-        self._sessions: dict[str, Session] = {}
-        self._max_sessions = max_sessions
+        chosen = directory or os.environ.get(DIR_ENV) or DEFAULT_DIR
+        self.directory = Path(chosen).expanduser()
         self._max_messages = max_messages
-        self._lock = asyncio.Lock()
 
-    async def get_session(self, session_id: str) -> Session:
-        """取出会话，没有就建（get-or-create）。
+    def path(self, session_id: str) -> Path:
+        """会话文件路径。**先校验 id**：这个值会直接拼进文件名。"""
+        if not _ID_RE.match(session_id):
+            raise ValueError(
+                f"非法会话 id：{session_id!r}"
+                "（只允许字母、数字、'.' '_' '-'，须以字母或数字开头，最长 64）"
+            )
+        return self.directory / f"{session_id}.jsonl"
 
-        全局锁只保护"查表 / 建表"这一小段。**单任务互斥没有实现**：这个 store 目前
-        没有调用者（CLI 直接持有 `Session`），落盘时整体重写成一会话一文件。若要提前
-        把它接回去，得先补上忙标记，否则 `_drop_one_session` 会删掉正在跑的会话。
+    def open(self, session_id: str) -> Session:
+        """读回一个会话；文件不存在就返回一个空会话（不建文件）。"""
+        if not self.path(session_id).exists():
+            return Session(id=session_id)
+        return self._read(session_id)
+
+    def save(self, session: Session, *messages: Message) -> None:
+        """把这一批新消息追加进 `session.id` 的文件，**再**更新内存。
+
+        写的是消息，不是 `Session` 对象本身：id 在文件名里，时间戳在每一行里，
+        `created_at` / `updated_at` 只是读回时算出来的派生值，没有单独落盘的必要。
+
+        为什么要显式传 `*messages` 而不是只传 `session`：那样 store 就得自己记住
+        "已经写到第几条"（一个游标），而 `Session.trim()` 是从头部删消息的，
+        游标必须跟着改；漏改一次就会重写或漏写一段历史。这里让调用方交出
+        "这批是新的"，不留第二份账。
+
+        顺序是刻意的：写盘失败就抛异常，内存不动——反过来会造出"屏幕上续上了、
+        重启后没了"的历史，那种不一致最难排查。一次 run 的所有消息拼成一次
+        `write`，不会看到半批。
         """
-        async with self._lock:
-            session = self._sessions.get(session_id)
-            if session is None:
-                self._make_room()
-                session = Session(id=session_id)
-                self._sessions[session_id] = session
-            return session
-
-    def save_session(self, session: Session, messages: Sequence[Message]) -> int:
-        """用一次任务的完整轨迹替换历史并裁剪；返回丢弃条数。
-
-        整体替换而不是追加：`AgentResult.messages` 已经是"旧历史 + 本轮新增"的
-        完整版，追加会把旧历史写两遍。
-        """
-        session.messages = list(messages)
-        session.updated_at = time.time()
-        return session.trim(self._max_messages)
-
-    def _make_room(self) -> None:
-        """腾出位置：从最久没更新的会话删起，直到低于上限。
-
-        注意这里**不区分会话是否正在跑**：`Session` 已不带锁，也没有忙标记。删掉一个
-        正在跑的会话，它结束时会把消息追加到一个已不在表里的对象上，等于静默丢对话。
-        现在没有调用者，所以不会发生；接回去之前必须先补忙标记。
-        """
-        while len(self._sessions) >= self._max_sessions:
-            dropped = self._drop_one_session()
-            if not dropped:
-                break
-
-    def _drop_one_session(self) -> bool:
-        """丢掉最久没更新的会话；返回 False 表示表是空的（没得删）。"""
-        if not self._sessions:
-            return False
-        oldest = min(self._sessions.values(), key=lambda s: s.updated_at)
-        del self._sessions[oldest.id]
-        return True
-
-    def __len__(self) -> int:
-        return len(self._sessions)
+        if not messages:
+            return
+        now = time.time()
+        lines = [
+            json.dumps(
+                {"type": "message", "ts": now, "message": _message_to_record(m)},
+                ensure_ascii=False,
+            )
+            for m in messages
+        ]
+        path = self.path(session.id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write("\n".join(lines) + "\n")
+        session.append(*messages)
 
     def ids(self) -> list[str]:
-        return list(self._sessions)
+        """现有会话 id，最近更新的排前面。"""
+        if not self.directory.exists():
+            return []
+        files = sorted(
+            self.directory.glob("*.jsonl"),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        return [p.stem for p in files if _ID_RE.match(p.stem)]
+
+    def latest(self) -> Session | None:
+        """最近更新的那个会话；一个都没有就返回 None。`--resume` 不带 id 时用。"""
+        ids = self.ids()
+        return self.open(ids[0]) if ids else None
+
+    def _read(self, session_id: str) -> Session:
+        """逐行读回。坏行记 warning 跳过，不整体失败（截断的最后一行是常态）。"""
+        path = self.path(session_id)
+        messages: list[Message] = []
+        stamps: list[float] = []
+        bad = 0
+        with path.open(encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    record = cast(dict[str, object], json.loads(line))
+                    kind = record.get("type")
+                    if kind != "message":
+                        raise ValueError(f"未知记录类型 {kind!r}")
+                    messages.append(_record_to_message(record["message"]))
+                except (ValueError, KeyError, TypeError) as exc:
+                    bad += 1
+                    log.warning("[session] 跳过 %s 的坏行：%s", path.name, exc)
+                    continue
+                stamps.append(float(cast(float, record.get("ts") or 0.0)))
+
+        session = Session(
+            id=session_id,
+            messages=messages,
+            created_at=min(stamps) if stamps else time.time(),
+            updated_at=max(stamps) if stamps else time.time(),
+        )
+        dropped = session.trim(self._max_messages)
+        if bad or dropped:
+            log.info(
+                "[session] %s 读回 %d 条（跳过坏行 %d，裁掉 %d）",
+                session_id,
+                len(session.messages),
+                bad,
+                dropped,
+            )
+        return session
 
 
-__all__ = ["Session", "SessionStore", "DEFAULT_MAX_MESSAGES", "DEFAULT_MAX_SESSIONS"]
+__all__ = ["Session", "SessionStore", "DEFAULT_DIR", "DEFAULT_MAX_MESSAGES"]

@@ -48,7 +48,8 @@ class ToolResult:
     truncated: bool = False
 
     @classmethod
-    def ok(cls, content: str) -> ToolResult:
+    def success(cls, content: str) -> ToolResult:
+        """成功的写法。和 `fail` 对齐：两个名字都是"这次调用怎么了"的完整回答。"""
         return cls(content=content)
 
     @classmethod

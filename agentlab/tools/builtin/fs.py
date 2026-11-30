@@ -142,7 +142,7 @@ class ReadFile(_WorkspaceTool):
         shown = self._workspace.display(path)
 
         if total == 0:
-            return ToolResult.ok(f"{shown} 是空文件（0 字节）")
+            return ToolResult.success(f"{shown} 是空文件（0 字节）")
         if offset > total:
             raise ToolError(
                 f"{shown} 只有 {total} 行，offset={offset} 超出末尾；"
@@ -161,7 +161,7 @@ class ReadFile(_WorkspaceTool):
             tips.append(f"用 offset={end + 1} 继续")
         if tips:
             header += "（" + "；".join(tips) + "）"
-        return ToolResult.ok(header + "\n" + "\n".join(chunk))
+        return ToolResult.success(header + "\n" + "\n".join(chunk))
 
 
 class WriteFile(_WorkspaceTool):
@@ -194,7 +194,7 @@ class WriteFile(_WorkspaceTool):
 
         action = "已覆盖" if existed else "已新建"
         detail = f"，原来 {old_bytes:,} 字节" if existed else ""
-        return ToolResult.ok(
+        return ToolResult.success(
             f"{action} {shown}（{len(content.splitlines())} 行，{len(content)} 字符{detail}）"
         )
 
@@ -243,7 +243,7 @@ class EditFile(_WorkspaceTool):
         line_no = text[: text.index(old)].count("\n") + 1
         updated = text.replace(old, new, 1)
         await asyncio.to_thread(_write_text, path, updated)
-        return ToolResult.ok(
+        return ToolResult.success(
             f"已修改 {shown}（从第 {line_no} 行起替换 1 处；"
             f"文件现在 {len(updated.splitlines())} 行）"
         )
@@ -282,12 +282,12 @@ class ListFiles(_WorkspaceTool):
 
         entries, capped = await asyncio.to_thread(self._walk, base, depth)
         if not entries:
-            return ToolResult.ok(f"{shown} 是空目录（已跳过 .git/.venv 等）")
+            return ToolResult.success(f"{shown} 是空目录（已跳过 .git/.venv 等）")
 
         summary = f"共 {len(entries)} 项"
         if capped:
             summary += f"（已到上限 {MAX_LIST_ENTRIES}，用更具体的 path 缩小）"
-        return ToolResult.ok("\n".join(entries) + "\n" + summary)
+        return ToolResult.success("\n".join(entries) + "\n" + summary)
 
     def _walk(self, base: Path, depth: int) -> tuple[list[str], bool]:
         """深度优先、最多 depth 层。返回 (条目, 是否被上限截断)。
@@ -374,7 +374,7 @@ class Grep(_WorkspaceTool):
         )
         if not hits:
             scope = f"glob={glob!r}" if glob else "全部文本文件"
-            return ToolResult.ok(
+            return ToolResult.success(
                 f"没有匹配：pattern={pattern!r}（{scope}，扫描 {scanned} 个文件）"
             )
 
@@ -382,7 +382,7 @@ class Grep(_WorkspaceTool):
         tail = ""
         if capped:
             tail = f"\n（已到上限 {max_matches} 条，可能还有更多：加上 glob 或收紧 pattern）"
-        return ToolResult.ok(f"匹配 {len(hits)} 处：\n{body}{tail}")
+        return ToolResult.success(f"匹配 {len(hits)} 处：\n{body}{tail}")
 
     def _search(
         self,

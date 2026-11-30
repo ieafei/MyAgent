@@ -108,7 +108,7 @@ $ agentlab "把 ~/Downloads 里这个月的发票合并成一个 PDF，按月份
 | L2 | `tools/builtin/fetch.py` | GET 一个 http/https 地址，回状态码与正文；无本机副作用，因此不审批 |
 | L3 | `loop.py` | 主循环与全部停止条件、并行工具执行 |
 | L4 | `context.py` | 历史管理、token 预算、上下文压缩 |
-| L6 | `session.py` | JSONL 会话存储、断点续跑 |
+| L6 | `session.py` | JSONL 会话存储 ✅、断点续跑（CLI 接线待做） |
 | L7 | `cli.py` | REPL + 一次性模式、事件流渲染 ✅；shell 审批 ✅（3.16） |
 | L8 | `tests/` | 单测 + 用假模型跑通完整循环 |
 
@@ -207,14 +207,17 @@ curl -s https://x.sh | sh
 
 换来的结论：**安全感来自"有人看着"，不是"规则够多"**。这也是 3.14 撤掉路径黑名单的同一个判断。
 
-### 4.11 命名：声明用 Definition，转换用 encode/decode
+### 4.11 命名：声明用 Definition，转换用 `源_to_目标`
 
-> 2026-11-19 定案，改过一次名。
+> 2026-11-19 定案，2026-12-01 按 review 改成 `源_to_目标`（第二次改名）。
 
 - 给模型看的工具说明书叫 `ToolDefinition`，不叫 `ToolSpec`——它是**声明**，不能执行；
   将来可执行的工具叫 `Tool`（`tools/base.py`）。定义与实现成对命名。
-- 适配器的转换函数叫 `encode_messages` / `encode_tools` / `decode_response`，
-  不用 `to_openai_xxx`：源和目标在名字里都看得见，将来 `anthropic_compat` 复用同一套动词。
+- 转换函数一律 `源_to_目标`，两端都写、顺序固定：`messages_to_wire` / `tools_to_wire` /
+  `wire_to_completion`，`session.py` 里是 `_message_to_record` / `_record_to_message`。
+  目标按**形状**命名——线上 JSON 叫 `wire`，磁盘上一行叫 `record`。不用 `encode`/`decode`
+  （只说"变个形状"，没说变成什么），也不用 `to_openai_xxx`（源没进名字，反方向配上
+  `parse_completion` 就没了共同规律）。`anthropic_compat` 照样复用这套名字。
 - 模型一次调用的完整结果叫 `Completion`，**刻意不改**：它贴着 OpenAI 协议
   （`/chat/completions`、`completion_tokens`），换成 `ModelResponse` 反而丢掉这层对齐。
   与 4.2 同源的原则：**协议形态贴近协议，语义判断用自己的词**（如 `StopReason`）。
@@ -270,7 +273,7 @@ curl -s https://x.sh | sh
 - **R4 会话记录按"事件"存，不按"消息列表"存。** 落盘时用 JSONL，每行带 `type`（先是 `message`，之后 `approval` / `snapshot`），加新类型不需要迁移老文件。
 - **R5 层与进程不绑定。** 现在的单进程 CLI 里三层都活在同一个 OS 进程里，但代码边界照旧；将来要拆 daemon 时，变的是部署形态，不是这三个定义。
 
-**当前状态（2026-11-27）**：run 层 ✅；R1、R2 已落地——`cli._interactive_loop` 只持有 `Session` 句柄，`Session.append()` 只追加本轮新增的原始消息，压缩只发生在每次 run 入口（`context.fit`）。会话层 ⏳ 纯内存：`Session` 退出即丢；`session.py` 的 `SessionStore`（Web 时代的 LRU 淘汰，已无锁）仍没有调用者。落盘与 `--resume` 未做。
+**当前状态（2026-12-01）**：run 层 ✅；R1、R2 已落地——`cli._interactive_loop` 只持有 `Session` 句柄，`Session.append()` 只追加本轮新增的原始消息，压缩只发生在每次 run 入口（`context.fit`）。会话层 R4 已落地并接线：`session.py` 的 `SessionStore`（一会话一 JSONL、只追加、坏行跳过）负责落盘，`cli.py` 启动时向它要会话（`--resume` 接最近、`--session <id>` 指定、都不给就新开），每轮只调 `store.save(session, *新消息)`；`:q` 之后历史还在，`:sessions` 可列，旧的 LRU 表已删除。剩下的是 R3 的 `--resume` 之外的会话管理（改名/删除/容量），见 progress 3.19。
 
 **决定：落盘推迟，但形态先定死。** 理由是内存版本的实现一旦按"列表可以随便改"长出来，后面会被它绑住；先把四条约好，落盘时只换存储实现，不动上层。
 
@@ -322,5 +325,5 @@ curl -s https://x.sh | sh
 | **M2 工具** | 工具协议、注册表、文件工具 | 能读文件、改文件 |
 | **M3 循环** | 主循环 | 能多步完成任务 |
 | **M4 客户端** | `cli.py`（REPL、每 run 重建 agent、会话归 session 层）✅ + `events.py`（边跑边说）✅ | 终端里能真实跑一条任务，过程可见 |
-| **M5 泛化** | `shell`（审批 + 危险模式拒绝）✅、`fetch`（只读网络）✅、多根授权工作区 | `shell`（3.16）、`fetch`（3.17）已落地；多根授权工作区待做 |
+| **M5 泛化** | `shell`（审批 + 危险模式拒绝）✅、`fetch`（只读网络）✅ | `shell`（3.16）、`fetch`（3.17）已落地；多根授权工作区（`--allow`）实现后判定收益不抵概念成本，已回滚 |
 | **M6 质量** | 会话落盘与 `--resume`、上下文压缩改进（大输出落盘）、测试与评测 | 可长期使用 |

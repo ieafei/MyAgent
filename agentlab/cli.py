@@ -15,8 +15,16 @@
 3. **展示**（`_stream_handler` / `_render`）：过程看事件流（第几步、要调什么工具、
    成了没有），结果看 `AgentResult`（回答 + 账）。
 
-**不做的事**：不路由、不鉴权、不做 Web。本地单用户，一个进程一个 REPL（goal-and-design 1.4）；
-落盘推迟，`Session` 现在只在内存里，但这不改变"历史归会话层所有"这个归属。
+**不做的事**：不路由、不鉴权、不做 Web。本地单用户，一个进程一个 REPL（goal-and-design 1.4）。
+
+**会话从哪来**：进程启动时问 `SessionStore` 要一个 `Session`——`--resume` 接最近一个、
+`--session <id>` 用指定 id（有就接上，没有就以该 id 开）、都不给就按时间戳开一个新的。
+之后每轮只调 `store.save(session, *这一轮的新消息)`，而"先写盘、写成功才更新内存"的顺序
+由 store 保证。所以 `:q` 之后历史还在，`:sessions` 能列出来，`--resume` 能接着聊——
+4.14 那句话（历史归会话层所有）第一次有了磁盘上的证据。单发模式（`agentlab "任务"`）
+走同一条路，不另开一套"短任务不留痕"的语义。
+想先看看有哪些会话再决定接哪个，用 `agentlab --list-sessions` 直接列完退出，不必为了
+敲 `:sessions` 先开一个 REPL（会话 id 是给 `--session` 用的，所以它得能在启动前看到）。
 审批**不在这里做判断**：`shell` 工具在执行前自己 `await approve(...)`，入口只提供
 "把命令打出来、读一个 y/N"的实现（`_approval`），而不是在注册表上加钩子（3.14 的教训）。
 
@@ -36,6 +44,7 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 from dotenv import load_dotenv
 from rich.console import Console
@@ -54,7 +63,7 @@ from .events import (
 from .llm.base import AuthError, LLMError
 from .llm.openai_compat import DEFAULT_BASE_URL, OpenAIClient
 from .loop import Agent, AgentResult, StepLimitError
-from .session import Session
+from .session import Session, SessionStore
 from .tools.builtin.fetch import make_fetch_tool
 from .tools.builtin.fs import make_file_tools
 from .tools.builtin.shell import Approver, make_shell_tool
@@ -79,16 +88,30 @@ SYSTEM_PROMPT = """你是运行在用户本机终端里的 agent，工作区根�
 只做用户要求的事：**不要顺手新建记忆、笔记、TODO 这类文件**，也不要改与任务无关的文件。
 真要落盘，先问一句。"""
 
-_HELP = """:q / exit      退出（历史不保存）
-:reset           清空本轮会话的历史
+_HELP = """:q / exit      退出（历史已落盘，下次 --resume 能接上）
+:reset           开一个新会话（旧的留在磁盘上，可 --resume 回去）
+:sessions        列出已有会话，标出当前这个
 :help            显示这份说明
 Ctrl-C           中断当前任务，不退出（历史保持中断前的状态）"""
 
 _KEY_HINT = "（检查 .env 里的 AGENTLAB_API_KEY；没有就 cp .env.example .env）"
 
-SESSION_ID = "local"
-"""单会话的固定 id。落盘后由 `--session` / `--resume` 决定，现在只是个占位符——
-但会话从第一天起就有 id，落盘时才不用回头改 `_interactive_loop` 的形状。"""
+def _new_session_id(store: SessionStore) -> str:
+    """给新会话起 id：本地时间戳，同一秒撞车就加 `-2`、`-3`。
+
+    为什么是时间戳：这个名字人要能在 `:sessions` 里读、要能敲进 `--resume`。
+    时间戳可读也可排序，uuid 两头都不占。撞车只在"同一秒内起两个进程"时发生，
+    循环加后缀比为此引入 uuid 便宜。
+
+    为什么需要 `store` 参与：光有 `strftime` 不知道这个名字是否已被占用，
+    `-2` 后缀得先问一下磁盘（`path()` 顺便把 id 白名单过一遍）。
+    """
+    base = time.strftime("%Y%m%d-%H%M%S")
+    candidate, n = base, 1
+    while store.path(candidate).exists():
+        n += 1
+        candidate = f"{base}-{n}"
+    return candidate
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,12 +155,36 @@ def main(argv: Sequence[str] | None = None) -> int:
         console.print(f"[red]工作区不存在或不是目录[/]：{options.root}")
         return 2
 
+    store = SessionStore()
+    # `--list-sessions` 在开会话之前处理：它只是"看看有哪些"，看完就退出，不该顺手
+    # 新建一个空会话文件（新会话要等第一轮 save 才落盘，但没必要连对象都造）。
+    if args.list_sessions:
+        _list_sessions(console, store)
+        return 0
+
+    # 单发模式不打印"会话 xxx"这一行：那次跑完就结束，id 对用户没用；接了历史还是要说一声。
+    resolved_session = _resolve_session(
+        console,
+        store,
+        resume=args.resume,
+        session_id=args.session,
+        announce_new=not args.prompt,
+    )
+    if resolved_session is None:
+        return 2
+    session, notice = resolved_session
+
     try:
         if args.prompt:
-            # 单发模式也是一次 run：同样给一个会话对象，形状与 REPL 里一致。
-            _run(console, options, _clean_input(args.prompt), Session(id=SESSION_ID))
+            # 单发模式也是一次 run：同样给一个会话对象，形状与 REPL 里一致，
+            # 落盘也走同一条路——否则"短任务"和"长任务"就成了两套历史语义。
+            if notice:
+                console.print(f"[dim]{notice}[/]")
+            _run(console, options, _clean_input(args.prompt), session, store)
             return 0
-        _interactive_loop(console, options)
+        # 这条说明交给 REPL 打：它得排在欢迎横幅之后，否则屏幕上第一行是个
+        # 还没解释过的会话 id。
+        _interactive_loop(console, options, store, session, notice)
     except KeyboardInterrupt:
         # 只在等输入时才会走到这里（跑任务时的 Ctrl-C 由 _run 内部处理）。
         console.print()
@@ -151,13 +198,111 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     )
     parser.add_argument("prompt", nargs="?", help="一条任务；不给就进交互模式")
     parser.add_argument(
+        "--resume", action="store_true", help="接着最近一个会话聊（--list-sessions 查看历史会话）"
+    )
+    parser.add_argument(
+        "-l",
+        "--list-sessions",
+        action="store_true",
+        help="列出已有会话就退出（不进 REPL；id 供 --session 使用）",
+    )
+    parser.add_argument(
+        "--session",
+        default=None,
+        metavar="ID",
+        help="用这个 id 的会话：已存在就接上，不存在就以该 id 开一个（可与 --resume 二选一）",
+    )
+    parser.add_argument(
         "-C", "--root", default=".", help="工作区根目录，文件工具越界即拒（默认当前目录）"
     )
     parser.add_argument("--system", default=None, help="自定义 system prompt（覆盖默认）")
     parser.add_argument("--max-steps", type=int, default=10, help="单任务最多几轮（默认 10）")
     parser.add_argument("--model", default=None, help="覆盖 AGENTLAB_MODEL")
     parser.add_argument("-v", "--verbose", action="store_true", help="把 [loop]/[think] 日志打出来")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.resume and args.session:
+        # 一个说"接最近的"、一个说"用这个 id"，同时给就是没说清要哪个。
+        # 用 parser.error 而不是自己 print：argparse 会顺带打一行用法，退出码也统一是 2。
+        parser.error("--resume 与 --session 不能同时使用")
+    if args.list_sessions and (args.prompt or args.resume or args.session):
+        # 两件事：列会话、干活。同时给时"列完还干不干"没有直观答案，直接拒掉。
+        parser.error("--list-sessions 只负责列会话，不能和任务 / --resume / --session 一起用")
+    return args
+
+
+# ---------------------------------------------------------------------------
+# 会话：这次进程接着谁聊
+# ---------------------------------------------------------------------------
+
+
+class _ResolvedSession(NamedTuple):
+    """`_resolve_session` 的结果：用哪个会话，以及该对用户说的一句话。
+
+    用命名元组而不是裸 `tuple[Session, str]`：`resolved_session.session` /
+    `resolved_session.notice` 一眼看得出是什么，解包成 `session, notice = resolved_session`
+    也仍然成立。
+    """
+
+    session: Session
+    notice: str
+
+
+def _resolve_session(
+    console: Console,
+    store: SessionStore,
+    *,
+    resume: bool,
+    session_id: str | None,
+    announce_new: bool,
+) -> _ResolvedSession | None:
+    """决定这次进程用哪个会话；出错时打印原因并返回 `None`。
+
+    名字用 `resolve` 而不是 `open`：这条路径不一定会"打开"什么——不给参数时要新建，
+    `--resume` 时是查最近一个。"确定用哪个"才是它真正做的事。
+
+    三种情况：`--resume` 接最近一个、`--session <id>` 用指定 id（有就接上、没有就开）、
+    两个都不给就按时间戳开一个新的。
+
+    为什么不是 `--resume [id]`：`nargs="?"` 会把 `agentlab --resume "跑个测试"` 里的
+    任务当成 id 吃掉（实测踩到），于是"带 id 续"和"不带 id 续最近"必须分成两个参数。
+
+    错误路径**不猜**：要接的会话不存在时若悄悄开个空会话，用户会以为历史还在；
+    `--resume` 而一个会话都没有，也直接说清楚，不顺手造一个。
+
+    说明（`notice`）为什么要返回字符串而不是直接打印：REPL 的横幅得先出（它解释了下面
+    那一屏是什么），会话 id 排在横幅之后才读得顺；单发模式又没有横幅。把"说什么"和
+    "什么时候说"分开，两种顺序就都对得上。
+    """
+    if resume:
+        latest = store.latest()
+        if latest is None:
+            console.print(
+                f"[red]还没有任何会话可以续[/]（目录 {store.directory}）"
+                "[dim]：直接运行 agentlab 开一个新的[/]"
+            )
+            return None
+        return _ResolvedSession(latest, f"会话 {latest.id} · 接上 {len(latest.messages)} 条历史")
+
+    if session_id:
+        try:
+            # `path()` 先过 id 白名单（挡住 `../../etc/passwd` 这类拼路径的），再问文件在不在。
+            path = store.path(session_id)
+        except ValueError as exc:
+            # 异常的 message 本身已经写了"非法会话 id：…（白名单）"，别再套一层"不是合法的"。
+            console.print(f"[red]{exc}[/]")
+            return None
+        if path.exists():
+            session = store.open(session_id)
+            return _ResolvedSession(
+                session, f"会话 {session.id} · 接上 {len(session.messages)} 条历史"
+            )
+        return _ResolvedSession(
+            Session(id=session_id), f"会话 {session_id}（新建，:q 退出，历史落盘）"
+        )
+
+    session = Session(id=_new_session_id(store))
+    notice = f"会话 {session.id}（:q 退出，历史落盘）" if announce_new else ""
+    return _ResolvedSession(session, notice)
 
 
 # ---------------------------------------------------------------------------
@@ -231,12 +376,19 @@ def _clean_input(text: str) -> str:
     return strip_unencodable(text)
 
 
-def _interactive_loop(console: Console, options: _Options) -> None:
+def _interactive_loop(
+    console: Console,
+    options: _Options,
+    store: SessionStore,
+    session: Session,
+    note: str = "",
+) -> None:
     """REPL：读一行（Read）→ 跑一次 run（Eval）→ 打印（Print）→ 回到读，直到 EOF/退出。
 
     这里唯一的会话状态是一个 `Session` 句柄，消息本身归会话层（4.14 R2）：
     UI 只在"这一轮说给谁听"的意义上引用它，不解释、不裁剪、不改写内容。
-    句柄现在只在内存，退出即丢——落盘推迟，不影响所有权归属。
+    句柄由 `_resolve_session` 交进来（可能来自 `--resume` 的磁盘），之后每次改动都
+    经 `store.save()` 落盘——UI 自己不碰文件，也不决定"存哪一份"。
     """
     # 显示 `--model` 或环境里的 AGENTLAB_MODEL；两者都没有时 from_env() 会自己报错，不必猜。
     model = options.model or os.environ.get("AGENTLAB_MODEL") or "（未设置模型）"
@@ -245,8 +397,10 @@ def _interactive_loop(console: Console, options: _Options) -> None:
         f"[dim]·[/] 工作区 {options.root} [dim]·[/] 最多 {options.max_steps} 步"
     )
     console.print("[dim]输入任务，:help 看命令，:q 退出[/]\n")
+    if note:
+        # 排在横幅之后：先说"这是什么"，再说"接着哪个会话"。
+        console.print(f"[dim]{note}[/]")
 
-    session = Session(id=SESSION_ID)
     while True:
         try:
             line = _clean_input(console.input("[bold cyan]›[/] ")).strip()
@@ -257,18 +411,45 @@ def _interactive_loop(console: Console, options: _Options) -> None:
         if not line:
             continue
         if line in {":q", ":quit", "exit", "quit"}:
+            console.print(f"[dim]再见 · 会话 {session.id} 已落盘[/]")
             return
         if line == ":reset":
-            # 换一个新对象，而不是让 UI 去 clear 会话内部的 list：所有权在会话层。
-            session = Session(id=SESSION_ID)
-            console.print("[dim]历史已清空[/]")
+            # 换一个新会话，而不是让 UI 去 clear 会话内部的 list：所有权在会话层。
+            # 也**不删旧文件**：存储是只追加的，删文件等于把"可回退"这个好处丢掉。
+            session = Session(id=_new_session_id(store))
+            console.print(f"[dim]已换新会话 {session.id}（上一个留在磁盘上）[/]")
+            continue
+        if line == ":sessions":
+            _list_sessions(console, store, session.id)
             continue
         if line in {":h", ":help", "?"}:
             console.print(_HELP)
             continue
 
         # 传的是句柄。失败时 `_run` 不追加任何东西，会话自然停在上一轮。
-        _run(console, options, line, session)
+        _run(console, options, line, session, store)
+
+
+def _list_sessions(console: Console, store: SessionStore, current: str | None = None) -> None:
+    """列出磁盘上的会话：最近更新的在前；`current` 给了就用 `*` 标出它。
+
+    条数用 `store.open()` 读回再数，而不是数文件行数：读回时会按 `max_messages`
+    裁剪，所以显示的是"下次 `--resume` 真能接上多少条"，那才是用户关心的数字。
+    一次遍历读全文在本地单用户的量级上无所谓；真要快，得让 store 缓存元信息，
+    那是另一件事。
+    """
+    ids = store.ids()
+    if not ids:
+        console.print(f"[dim]还没有会话（目录 {store.directory}）[/]")
+        return
+    console.print(f"[dim]{len(ids)} 个会话，最近在前 · {store.directory}[/]")
+    for session_id in ids:
+        session = store.open(session_id)
+        mark = "[bold cyan]*[/] " if session_id == current else "  "
+        when = time.strftime("%m-%d %H:%M", time.localtime(session.updated_at))
+        console.print(
+            f"{mark}[bold]{escape(session_id)}[/] [dim]{len(session.messages)} 条 · {when}[/]"
+        )
 
 
 def _run(
@@ -276,8 +457,9 @@ def _run(
     options: _Options,
     text: str,
     session: Session,
+    store: SessionStore,
 ) -> None:
-    """跑一条任务并把结果画出来。**异常在这里消化掉**，REPL 才能活下去。"""
+    """跑一条任务、把结果画出来、把这一轮并进会话。**异常在这里消化掉**，REPL 才能活下去。"""
     started = time.perf_counter()
     try:
         # 订阅者与审批都在 `_run` 里建：两者都需要 console，而 `_ask` 不该知道终端存在。
@@ -324,11 +506,17 @@ def _run(
     latency_ms = int((time.perf_counter() - started) * 1000)
     # 切出本轮新增的消息：最后一条 user 之后的部分。不能用长度切——`Agent.run` 入场
     # 会把前缀压短，返回的 messages 比传进去的少几行。
-    last_user = max(i for i, m in enumerate(result.messages) if m.role == "user")
-    fresh = result.messages[last_user:]
+    last_user_index = max(i for i, m in enumerate(result.messages) if m.role == "user")
+    turn_messages = result.messages[last_user_index:]
     # 只追加原始消息，**不写回压缩结果**（4.14 R1）：压掉的是"这轮模型看到了什么"，
     # 而会话要留的是"双方交换过什么"。下一次 run 的入口会重新按预算压一遍。
-    session.append(*fresh)
+    try:
+        store.save(session, *turn_messages)
+    except OSError as exc:
+        # store 的顺序是"先写盘、成功才更新内存"，所以失败时磁盘和内存都没有这一轮
+        # ——两边一致，只是这轮对话丢了。提示一句，别让用户以为历史接上了。
+        # 其他异常（编码、bug）交给上面的兜底分支。
+        console.print(f"[red]历史落盘失败[/]：{exc}")
     _render(console, result, latency_ms)
 
 

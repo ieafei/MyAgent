@@ -9,15 +9,15 @@
 
 | 项 | 值 |
 |---|---|
-| 当前阶段 | **M5 进行中；最终目标已调整为「本地通用 work agent」，不只写代码**（见 goal-and-design 1.1 / 1.4）：形态是 CLI 单进程一个 REPL、会话归 session 层、`Agent` 每次 run 重建（4.14）、危险动作当场审批。**Web 壳（`main.py` + `frontend/` + `serve.sh`）已删除**，CLI 是唯一对外形态。已落地：M3 主循环 ✅、M4 `session.py` ✅ / `context.py` ✅ / **`cli.py` ✅（3.15）**；权限层已整个撤掉（`policy.py` → `PathRules` → 无，见 3.14），`.env` / `log/` 目前不设防，等 `shell` 的审批回路一起重新设计；M4 ✅（`on_event` 边跑边说，见变更记录）、**M5 `shell` ✅ + 审批回路 ✅（3.16）、`fetch` ✅（3.17）**；下一步只剩多根授权工作区（`--allow`）。SSE 不做 |
+| 当前阶段 | **M5 已完成；最终目标已调整为「本地通用 work agent」，不只写代码**（见 goal-and-design 1.1 / 1.4）：形态是 CLI 单进程一个 REPL、会话归 session 层、`Agent` 每次 run 重建（4.14）、危险动作当场审批。**Web 壳（`main.py` + `frontend/` + `serve.sh`）已删除**，CLI 是唯一对外形态。已落地：M3 主循环 ✅、M4 `session.py` ✅ / `context.py` ✅ / **`cli.py` ✅（3.15）**；权限层已整个撤掉（`policy.py` → `PathRules` → 无，见 3.14），`.env` / `log/` 目前不设防，等 `shell` 的审批回路一起重新设计；M4 ✅（`on_event` 边跑边说，见变更记录）、**M5 `shell` ✅ + 审批回路 ✅（3.16）、`fetch` ✅（3.17）**；多根授权工作区（`--allow`）实现并验证后**整体回滚**（判定收益不抵概念成本，见变更记录），M5 就此收官；**M6 进行中**：`session.py` 已改成 JSONL 落盘（3.18），`cli.py` 已接线 `--resume` / `--session` / `:sessions`（3.19），剩下测试与可观测性。SSE 不做 |
 | 已完成文件 | `agentlab/` 下 19 个（`__init__`、`types`、`events`、`encodable`、`loop`、`session`、`context`、`cli`、`llm/` 3 个、`tools/` 4 个、`tools/builtin/` 4 个）；`agentlab` 命令由 `pyproject.toml` 的 console script 提供 |
-| 可运行能力 | **`agentlab` 命令可用**（3.15）：不带参数进 REPL（一个进程一个会话，历史在内存里，`:q` 退出即丢），带一句话跑完就退出。5 个 fs 工具 + 1 个 shell 挂在 `-C/--root` 指定的根（默认 cwd），fs 越界路径由 `_Workspace.resolve()` 拦下。渲染是"过程事件流 + 回答 + 账"：跑的时候就在刷（每步一行、每个工具两行：参数 / 结果字符数），结束时打 Markdown 回答和一行账（步数 / in / out / 缓存 / 耗时）；逐 token 流式不做。错误在 `_run` 里消化成人话：`StepLimitError`、`AuthError`、其他 `LLMError` 各一条，REPL 不退出。库内能力：工具并行执行、结果回填、再问一轮、读错路径会自己改用 `list_files`、`session.py` 按 `session_id` 续聊、`context.py` 按预算压历史。**shell 已可用**（3.16）：命令在工作区根执行，执行前把完整命令打出来问 y/N；非交互输入与无审批回调一律拒绝；超时杀整个进程组；`rm -rf /`、`sudo`、`curl \| sh` 等 6 条模式直接拒。文件工具仍无权限层：`.env`、`log/` 能读能搜（3.14），但 shell 会先问人。**fetch 已可用**（3.17）：只发 GET、每次新建连接不带任何凭据、只放 http/https；先限 512 KB 字节再限 12k 字符；二进制只回类型与大小 |
+| 可运行能力 | **`agentlab` 命令可用**（3.15）：不带参数进 REPL（历史落盘到 `~/.agentlab/sessions/`，`:q` 之后 `--resume` 能接上；`:sessions` 列出已有会话），带一句话跑完也落盘。5 个 fs 工具 + 1 个 shell 挂在 `-C/--root` 指定的根（默认 cwd），fs 越界路径由 `Workspace.resolve()` 拦下。渲染是"过程事件流 + 回答 + 账"：跑的时候就在刷（每步一行、每个工具两行：参数 / 结果字符数），结束时打 Markdown 回答和一行账（步数 / in / out / 缓存 / 耗时）；逐 token 流式不做。错误在 `_run` 里消化成人话：`StepLimitError`、`AuthError`、其他 `LLMError` 各一条，REPL 不退出。库内能力：工具并行执行、结果回填、再问一轮、读错路径会自己改用 `list_files`、`session.py` 按 `session_id` 续聊、`context.py` 按预算压历史。**shell 已可用**（3.16）：命令在工作区根执行，执行前把完整命令打出来问 y/N；非交互输入与无审批回调一律拒绝；超时杀整个进程组；`rm -rf /`、`sudo`、`curl \| sh` 等 6 条模式直接拒。文件工具仍无权限层：`.env`、`log/` 能读能搜（3.14），但 shell 会先问人。**fetch 已可用**（3.17）：只发 GET、每次新建连接不带任何凭据、只放 http/https；先限 512 KB 字节再限 12k 字符；二进制只回类型与大小 |
 | 测试 | 无 pytest 用例（4 个集成测试已按决定删除）；验证方式：纯逻辑文件用 `/tmp` 脚本贴真实输出，端到端用 `agentlab "..."` 真跑一条任务并贴输出 |
-| 代码规模 | 源码约 2851 行（types 278 / llm 585 / tools 553 / builtin 1038 / loop 174 / session 137 / context 162 / cli 416 / 包入口 7） |
+| 代码规模 | 源码约 3886 行（types 278 / events 134 / encodable 33 / llm 590 / tools 550 / builtin 963 / loop 246 / session 307 / context 162 / cli 616 / 包入口 7，含注释与 docstring） |
 | 运行环境 | WSL2 Ubuntu 24.04 · Python 3.14.4 · uv 0.13.9 · venv |
 | 依赖状态 | 已安装（httpx / rich / jsonschema / python-dotenv / ruff / mypy / types-jsonschema；`fastapi` / `uvicorn` 已从 `pyproject.toml` 移除，venv 里尚存但不再被 import；`pytest` 仍在 dev extras 里，仓库暂无测试文件） |
 
-一句话：**`agentlab` 现在能在终端里真干活了——`agentlab "把 README 前 3 行概括一下"` 它会自己调 `read_file`、回填结果、给出回答，下一句话还接得上上一句。执行期间屏幕不再静着：第几步、要调什么工具、成了没有，边跑边刷。它也能跑命令了，但每条命令执行前都会先把完整命令摆到你面前问一句（M5 开头）；也能读网页和接口了（fetch，只发 GET、不带凭据）。下一步是多根授权工作区。**
+一句话：**`agentlab` 现在能在终端里真干活了——`agentlab "把 README 前 3 行概括一下"` 它会自己调 `read_file`、回填结果、给出回答，下一句话还接得上上一句。执行期间屏幕不再静着：第几步、要调什么工具、成了没有，边跑边刷。它也能跑命令了，但每条命令执行前都会先把完整命令摆到你面前问一句（M5 开头）；也能读网页和接口了（fetch，只发 GET、不带凭据）。多根授权工作区（`--allow`）试做过、判定不划算后回滚，下一步是 M6：会话落盘与测试。**
 
 ---
 
@@ -29,7 +29,7 @@ MyAgent/
 │   ├── __init__.py         ← ✅ 版本号 + 导出 Agent / AgentResult / StepLimitError
 │   ├── types.py            ← ✅ 数据契约（OpenAI 格式）
 │   ├── loop.py             ← ✅ agent 主循环：调模型 → 执行工具 → 回填 → 再调（174 行）
-│   ├── session.py          ← ✅ 会话存储：按 id 存历史 + 成对裁剪 + 每会话一把锁（137 行）
+│   ├── session.py          ← ✅ 会话：按 id 存历史 + 成对裁剪 + JSONL 落盘（307 行）
 │   ├── context.py          ← ✅ 上下文预算：超 token 先压早期工具结果，再成对丢消息（162 行）
 │   ├── cli.py              ← ✅ 终端客户端：REPL + 一次性模式 + 轨迹渲染（431 行）
 │   ├── encodable.py        ← ✅ 删掉编不进 UTF-8 的字符（33 行）
@@ -155,16 +155,16 @@ TypeError: Can't instantiate abstract class LLMClient without an implementation 
 - 用 `ABC` 不用 `Protocol`：漏实现方法在**实例化时**就报错
 - 有它之后，主循环的测试可以全用假客户端，不需要网络
 
-### 3.5 `agentlab/llm/openai_compat.py`（文件 3 / 353 行）
+### 3.5 `agentlab/llm/openai_compat.py`（文件 3 / 372 行）
 
 **职责**：实现 `LLMClient`——`Message` 列表 → OpenAI HTTP 请求，响应 JSON → `Completion`。
 DeepSeek / Kimi / 通义兼容模式 / vLLM / Ollama 都能用。
 
 结构上刻意分两半：**上半是纯函数（不联网），下半只剩发请求**。因为翻译才是 bug 高发区，纯函数用普通 assert 就能测。
 
-命名约定（2026-11-19 定案，改过一次名）：
+命名约定（2026-12-01 定案，改过两次名；两次都记在变更记录里）：
 
-- 三个纯函数叫 `encode_messages` / `encode_tools` / `decode_response`，不用 `to_openai_xxx`：源和目标在同一句话里都看得见，且将来 `anthropic_compat` 能复用同一套动词。
+- 三个纯函数叫 `messages_to_wire` / `tools_to_wire` / `wire_to_completion`：一律 `源_to_目标`，两端都写、顺序固定（源在前、目标在后）。目标按**形状**命名——线上 JSON 叫 `wire`，磁盘上一行叫 `record`（`session.py` 的 `_message_to_record`）。不用 `encode`/`decode`：那个动词只说"要变个形状"，没说变成什么；也不用 `to_openai_xxx`：源没进名字，反方向再配个 `parse_completion` 就成了两个没有共同规律的词。`anthropic_compat` 照样复用——它的目标同样是"该协议的 wire"。
 - 类型叫 `ToolDefinition` 不叫 `ToolSpec`：它是给模型看的**声明**，不能执行；以后 `tools/base.py` 里能跑的才叫 `Tool`。
 - `Completion` **保持不改**：它贴着 OpenAI 协议（`/chat/completions`、`completion_tokens`），改成 `ModelResponse` 反而丢掉这层对齐。
 
@@ -172,17 +172,17 @@ DeepSeek / Kimi / 通义兼容模式 / vLLM / Ollama 都能用。
 
 | 代码单元 | 行 | 做什么 | 关键取舍 |
 |---|---|---|---|
-| `_FINISH_REASON` | 49-54 | `finish_reason` → `StopReason` 查表 | 查不到的走兜底、**不抛异常**：厂商新增取值不该让整轮失败 |
-| `encode_messages` | 62-120 | 四条角色分支编码（`Message` → JSON） | `tool` 一块一条消息；`assistant` 无内容提前拦；`arguments` 原样透传 |
-| `encode_tools` | 123-139 | `ToolDefinition` 套两层壳 | `parameters` 不解析，只透传 |
-| `_parse_usage` | 142-161 | token 账本 | 兼容 OpenAI `prompt_tokens_details.cached_tokens` 与 DeepSeek `prompt_cache_hit_tokens` |
-| `decode_response` | 164-224 | 响应 JSON → `Completion` | 逐字段校验，缺字段报 `ResponseFormatError` 而不是在下游炸 |
-| `_preview` | 227-230 | 压一行 + 截断 300 | 防止一整页 HTML 打进终端 |
-| `OpenAIClient.__init__` | 245-264 | 存 key/model/url，建或注入 http | `httpx` 自带重试必须关（`retries=0`）；`_owns_http` 记所有权 |
-| `from_env` | 266-280 | 读三个环境变量 | **不加载 `.env`**：改进程环境是 `cli.py` 的事 |
-| `complete` | 286-330 | 组装 payload → POST → 分类错误 → 解析 | `tools` 为空时**不加这个字段**；`from exc` 保留原始堆栈 |
-| `aclose` | 332-335 | 释放连接池 | 只关自己创建的，注入的不动 |
-| `_retry_after` | 338-343 | 读 `Retry-After` 头 | 只认数字秒；HTTP-date 格式读不出，返回 `None` 让重试器自己估 |
+| `_FINISH_REASON` | 56-61 | `finish_reason` → `StopReason` 查表 | 查不到的走兜底、**不抛异常**：厂商新增取值不该让整轮失败 |
+| `messages_to_wire` | 69-128 | 四条角色分支（`Message` → 线上 JSON） | `tool` 一块一条消息；`assistant` 无内容提前拦；`arguments` 原样透传 |
+| `tools_to_wire` | 130-147 | `ToolDefinition` 套两层壳 | `parameters` 不解析，只透传 |
+| `_wire_to_usage` | 149-169 | token 账本 | 兼容 OpenAI `prompt_tokens_details.cached_tokens` 与 DeepSeek `prompt_cache_hit_tokens` |
+| `wire_to_completion` | 171-244 | 响应 JSON → `Completion` | 逐字段校验，缺字段报 `ResponseFormatError` 而不是在下游炸 |
+| `_preview` | 246-255 | 压一行 + 截断 300 | 防止一整页 HTML 打进终端 |
+| `OpenAIClient.__init__` | 264-284 | 存 key/model/url，建或注入 http | `httpx` 自带重试必须关（`retries=0`）；`_owns_http` 记所有权 |
+| `from_env` | 286-300 | 读三个环境变量 | **不加载 `.env`**：改进程环境是 `cli.py` 的事 |
+| `complete` | 305-349 | 组装 payload → POST → 分类错误 → 解析 | `tools` 为空时**不加这个字段**；`from exc` 保留原始堆栈 |
+| `aclose` | 351-354 | 释放连接池 | 只关自己创建的，注入的不动 |
+| `_retry_after` | 357-363 | 读 `Retry-After` 头 | 只认数字秒；HTTP-date 格式读不出，返回 `None` 让重试器自己估 |
 
 几个容易踩的代码点：
 
@@ -200,31 +200,31 @@ item = {"role": "assistant", "content": text or None}
 
 # 4) 只有传了工具才加 tools 字段（空数组有的服务报 400）
 if tools:
-    payload["tools"] = encode_tools(tools)
+    payload["tools"] = tools_to_wire(tools)
 ```
 
-验证（`/tmp/verify_openai_compat.py`，全程 `httpx.MockTransport`，不联网、不填 key）：
+验证（`/tmp/verify_openai_compat.py`，全程 `httpx.MockTransport`，不联网、不填 key；下文的函数名已按 2026-12-01 的新名字更新，那次只改名不改逻辑，输出内容未变）：
 
 ```
 $ .venv/bin/python /tmp/verify_openai_compat.py
 
-=== 1. encode_messages：文本 + 两个并行工具调用 + 两条工具结果 ===（节选）
+=== 1. messages_to_wire：文本 + 两个并行工具调用 + 两条工具结果 ===（节选）
 {"role": "assistant", "content": "我先看这两个文件",
  "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "read_file", "arguments": "{\"path\":\"a.py\"}"}}, {...第二个略}]}
 {"role": "tool", "tool_call_id": "call_1", "content": "print(1)"}
 {"role": "tool", "tool_call_id": "call_2", "content": "Permission denied"}
 
-=== 2. encode_tools ===
+=== 2. tools_to_wire ===
 [{"type": "function", "function": {"name": "read_file", "description": "读一个文件",
   "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}}]
 
-=== 3. decode_response：finish_reason=tool_calls + DeepSeek 缓存命中 ===
+=== 3. wire_to_completion：finish_reason=tool_calls + DeepSeek 缓存命中 ===
 stop_reason = tool_use
 text        = '我查一下'
 tool_calls  = [('call_x', 'read_file', '{"path":"a.py"}')]
 usage       = Usage(input_tokens=1200, output_tokens=30, cached_input_tokens=1024) | total = 1230 | 全价输入 = 176
 
-=== 4. decode_response：没见过的 finish_reason 走兜底（不抛异常） ===
+=== 4. wire_to_completion：没见过的 finish_reason 走兜底（不抛异常） ===
 stop_reason = end_turn | usage = Usage(input_tokens=0, output_tokens=0, cached_input_tokens=0)
 
 === 5. 真报错 A：assistant 既没文本也没工具调用 ===
@@ -250,7 +250,7 @@ NetworkError: 连接 http://127.0.0.1:9 失败：All connection attempts failed
 
 设计要点：
 
-- **编解码与传输分离**：`encode_messages` / `encode_tools` / `decode_response` 都是纯函数，不联网就能测；`complete()` 只剩"发请求 + 分类错误"。
+- **转换与传输分离**：`messages_to_wire` / `tools_to_wire` / `wire_to_completion` 都是纯函数，不联网就能测；`complete()` 只剩"发请求 + 分类错误"。
 - **编码错误提前拦**：`assistant` 既无文本也无工具调用时直接抛 `BadRequestError`，而不是等服务端回一个看不懂的 400。
 - **`is_error` 在发请求时丢弃**：OpenAI 协议没有这个字段，它只活在我们自己的历史与 UI 里；模型看到的是错误文本。
 - **未知 `finish_reason` 兜底是"猜"**：有工具调用判 `tool_use`，否则 `end_turn`。全文件唯一不按字段原样走的地方。
@@ -268,7 +268,7 @@ NetworkError: 连接 http://127.0.0.1:9 失败：All connection attempts failed
 | 代码单元 | 行 | 做什么 | 关键取舍 |
 |---|---|---|---|
 | `ToolResult` | 38-66 | 结果三字段：`content` / `is_error` / `truncated` | 失败是**正常返回**而不是异常；`truncated` 只给我们自己看，不进协议 |
-| `ToolResult.ok` / `.fail` | 50-56 | 两种构造快捷方式 | 让 `return ToolResult.fail("文件不存在")` 一眼看出是失败分支 |
+| `ToolResult.success` / `.fail` | 50-59 | 两种构造快捷方式（原来叫 `ok`，和 `fail` 不对称，改成同样说清"这次调用怎么了"的 `success`） | 让 `return ToolResult.fail("文件不存在")` 一眼看出是失败分支 |
 | `ToolResult.to_block` | 58-66 | → `ToolResultBlock` | `tool_call_id` 必须来自模型给的那个 id；配错时所有结构都合法，只有模型会串味 |
 | `ToolError` | 72-80 | 能解释清楚的失败 | 与"我们的 bug"分开：前者消息原样给模型，后者进日志带 traceback |
 | `Tool` | 87-127 | 三属性 + `definition` + 抽象 `run` | `definition` 由类属性现算，声明与执行共用同一份 `parameters`，不会漂 |
@@ -403,14 +403,14 @@ $ curl -s 127.0.0.1:8011/openapi.json | ... → 路径: ['/health', '/tools', '/
 
 设计要点：
 
-- **只做装配**：读 `.env`、造 client、挂路由、把异常翻成状态码。编解码在 `llm/`、工具在 `tools/`、多轮在 `loop.py`，都不进这里。
+- **只做装配**：读 `.env`、造 client、挂路由、把异常翻成状态码。协议转换在 `llm/`、工具在 `tools/`、多轮在 `loop.py`，都不进这里。
 - **`load_dotenv()` 放在入口**：库只读 `os.environ` 这条边界不破——改进程环境是入口的职责。
 - **client 进程内复用**：`lifespan` 里建一次、退出时 `aclose()`。请求级新建会把连接池的复用全丢掉，每次都重新 TLS 握手。
 - **注册表也在 `lifespan` 里建**：`ToolRegistry()` + `make_file_tools(Path.cwd())`。注册失败（重名 / Schema 非法）直接抛，服务起不来——作者级错误不该等模型点到才发现。挂 `app.state.registry` 而非模块全局：测试时可以起多份互不干扰。
 - **工作区取启动目录**：`Path.cwd()`。换目录启动就是换一个工作区，该由人决定，不写死在文件里；启动日志把工作区与工具名一起打出来，避免"以为在 A 目录其实在 B"。
 - **异常翻译成状态码**：`AuthError→401`、`BadRequestError→400`、`RateLimitError→429`、`NetworkError→503`、其余 `502`，body 统一 `{"error": {"type", "message"}}`。调用方看状态码就知道是谁的问题。
 - **`arguments` 原样透出**：它是 JSON 字符串，解析与校验是注册表的职责，路由不越界。
-- **思考放 `Completion.reasoning`，不进 `Message`**：DeepSeek 的 reasoner 明确拒绝回传 `reasoning_content`（400），塞进消息迟早有人把它发回模型。日志里独立一行 `[think]`（截 300 字），全文在响应的 `reasoning` 字段；`decode_response` 同时认 `reasoning_content` 与 `reasoning` 两个键名。
+- **思考放 `Completion.reasoning`，不进 `Message`**：DeepSeek 的 reasoner 明确拒绝回传 `reasoning_content`（400），塞进消息迟早有人把它发回模型。日志里独立一行 `[think]`（截 300 字），全文在响应的 `reasoning` 字段；`wire_to_completion` 同时认 `reasoning_content` 与 `reasoning` 两个键名。
 - **`steps` 字段暴露循环深度**：1 = 一问一答没用到工具，>1 = 主循环执行过工具。`tool_calls` 只反映最后一轮；任务中真正执行过的调用在 `loop.py` 的 `[loop]` 日志与轨迹里。
 - **步数上限翻成 500**：`StepLimitError` 单独挂 handler，返回 `{"error": {"type": "StepLimitError", ...}}`，不静默给半成品。
 - **`model` 是服务端回显，可能是别名**：`GET /models` 只列 `deepseek-flash`（DeepSeek-V4.1-Flash）与 `deepseek-v4-pro`；写 `deepseek-chat` / `deepseek-reasoner` 也能通，回显统一是 `deepseek-flash`（网关的旧名映射）。判据以 `/models` 的 id 为准。
@@ -737,7 +737,7 @@ src/ → src/app.py → big.txt → binary.bin → evil.txt → README.md   共 
 
 ---
 
-### 3.15 `cli.py`（终端客户端，322 行）
+### 3.15 `cli.py`（终端客户端，现 616 行；会话接线见 3.19）
 
 一句话职责：**把前七个文件交到人手里**——装配客户端与工具、跑 REPL、把结果画出来。不做路由、不做鉴权、不做 Web。
 
@@ -785,10 +785,119 @@ README.md 前 3 行是：# MyAgent、空行，以及一句引用语……
 
 已知缺口：
 
-- **历史不落盘**：进程退出即丢，`--resume` 属于 M6。形态已按 goal-and-design 4.14 定死（会话层落盘 = JSONL 事件、只追加）；R1/R2 已落地（`Session.append` 只追加原始消息，`cli.py` 只持句柄），落盘时只需替换存储实现。
+- ~~**历史不落盘**~~ ✅ 3.19：`cli.py` 已接线 `SessionStore`（`--resume` / `--session` / `:sessions`），进程退出后历史还在。形态仍按 goal-and-design 4.14：JSONL、只追加、`cli.py` 只持句柄。
 - Ctrl-C 的"只中断不退出"只在 `timeout -s INT` + 管道下验到"打印提示、没有 traceback"；**真终端里"中断后回到原会话继续聊"没有稳定复现**，下一轮用 pty 或手工验证再补。
 
-## 4. 尚未开始
+### 3.18 `agentlab/session.py` 重写（307 行）：会话落盘
+
+一句话：`Session` 仍是纯数据（id + 消息 + 追加/裁剪，不碰磁盘），新增 `SessionStore` 负责"放哪儿"——一个会话一个 JSONL，一条消息一行，只追加。它接管了 Web 时代那个同名类的位置（LRU 表 + 全局锁已按 4.14 的约定删掉，名字留下：这里确实就是个"存会话的仓库"）。
+
+存储格式（每行带 `type`，以后加 `approval` / `snapshot` 不迁移老文件）：
+
+```
+{"type":"message","ts":1764556800.12,"message":{"role":"tool","blocks":[
+  {"type":"tool_result","tool_call_id":"c1","content":"README 内容……","is_error":true}]}}
+```
+
+四个决定与代价：
+
+| 决定 | 理由 | 代价 |
+|---|---|---|
+| 自己定 `{role, blocks}`，不写 OpenAI wire shape | 协议里 `role="tool"` 没有 `is_error`，照抄会丢掉"这个工具失败过"（UI 恢复后显示成成功） | 转换只在 `session.py` 里，多 40 行 |
+| 坏行跳过、记 warning，不整体失败 | 进程被 kill 时最后一行大概率是半截 JSON，这是常态 | 静默丢一点尾部内容（有日志） |
+| 未知 `type` 跳过整行、未知内容块跳过一块 | 新旧版本互读不炸（R4 的兑现） | 跨版本时部分内容被忽略 |
+| 会话 id 白名单 `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` | id 会拼成文件名，`--resume ../../etc/passwd` 不能逃出目录 | 不能拿中文/时间戳当 id |
+
+另外两处：`save()` **先写盘再更新内存**（写失败就抛，内存不留"屏幕上有、重启没有"的历史），一次 run 的消息拼成一次 `write`；写入前过 `strip_unencodable`，否则代理字符会让 `fh.write` 抛 `UnicodeEncodeError`（3.x 那个老坑的落盘版本）。
+
+`SessionStore` 的 API：`open(id)`（读回，不存在返回空会话且**不建文件**）、`save(session, *msgs)`（为什么不是只传 `session`：store 若自己记"已写到第几条"，`trim()` 从头删消息就得跟着改游标，漏改一次就重写或漏写），`ids()`、`latest()`（按 mtime）。空会话不落盘是为了让 `--resume` 不带 id 时不会翻到空壳。
+
+命名规则（本文件内）：转换函数一律 `源_to_目标`——`_block_to_record` / `_message_to_record` / `_record_to_block` / `_record_to_message`。目标叫 record（文件里的一行），不叫 dict：dict 是实现细节。`llm/openai_compat.py` 的 `encode_messages` / `encode_tools` / `decode_response` 保持原样，理由见 3.5 的命名决策（模块名已经把目标说清了，且是包外可见的 API）。
+
+验证（`/tmp/verify_session.py`，10 组）：
+
+```
+=== 2. 追加一轮 ===
+文件行数 = 3
+{"type": "message", "ts": 1796052369.05, "message": {"role": "user", "blocks": [{"type": "text", "text": "看看 README"}]}}
+{"type": "message", "ts": 1796052369.05, "message": {"role": "assistant", "blocks": [{"type": "text", "text": "我先读一下"}, {"type": "tool_call", "id": "c1", ...}]}}
+{"type": "message", "ts": 1796052369.05, "message": {"role": "tool", "blocks": [{"type": "tool_result", "tool_call_id": "c1", "content": "README 内容……", "is_error": true}]}}
+
+=== 3. 读回 ===
+条数 = 3 | 与内存逐条相等 = True
+is_error 读回 = True
+=== 4. 跨进程读回（模拟重启）===
+另一个进程读到 3 条；最后一条角色: tool
+最后一条正文: README 内容……
+=== 5. 非法 id ===
+拒绝 '../etc/passwd' / '.hidden' / 'a/b' / '' / 65 个 x
+=== 6. 坏行与未知类型 ===
+跳过 broken.jsonl 的坏行：Unterminated string starting at: line 1 column 26
+跳过 broken.jsonl 的坏行：未知记录类型 'approval'
+读回 = 1 条 | 第一条 = 好的
+=== 7. 读回时裁剪 ===
+写入 10 条（上限 5）→ 读回 4 条；system 保留 = True | 孤立 tool = 0
+读回的角色序列 = ['system', 'user', 'assistant', 'tool']
+=== 8. ids / latest ===
+ids = ['zzz', 'trim', 'broken', '20261130-120000'] | latest = zzz
+=== 9. 代理字符 ===
+读回 = '你好世界'
+```
+
+CLI 回归（`session.py` 换了实现，`cli.py` 尚未接线，行为应保持不变）：
+
+```
+$ agentlab -C /tmp/e2e/project "用一句话说明当前目录有几个文件，分别是什么"
+  ↳ list_files {"path": ".", "depth": 1}   ✓ 24 字符
+  ↳ read_file {"path": "project_summary.md", "limit": 40}  ✓ 60 字符
+当前目录只有 1 个文件，就是 project_summary.md。……
+3 步 · in 5283 / out 206 · 缓存 4608 · 3959ms · deepseek-flash
+```
+
+静态检查：ruff 全过，mypy 19 个源文件无问题。
+
+故意没做：文件锁（单进程串行）、加密（和终端回滚缓冲同级）、`fsync`（进程崩了数据仍在页缓存里，只有断电才丢）、自动清理旧会话（等 `--resume` 用起来再说）、把 `system` 单独存一条（它就是普通消息，`trim` 已保证不丢）。
+
+### 3.19 `cli.py` 接线会话落盘（429→616 行）：`--resume` / `--session` / `--list-sessions` / `:sessions`
+
+一句话：`cli.py` 不再自己造 `Session(id="local")`，改成启动时向 `SessionStore` 要一个会话，每轮用 `store.save(session, *这一轮的新消息)` 落盘。`:q` 不再丢历史。
+
+六个决定：
+
+1. **两个参数，不是 `--resume [id]`**：`nargs="?"` 会把 `agentlab --resume "跑个测试"` 里的任务当成 id 吃掉——实测踩到，`prompt` 变 `None`、程序报"非法 id"。于是 `--resume` 只当开关（接最近一个），"用这个 id" 交给 `--session <id>`；两个同时给出，argparse 直接 `parser.error`（顺带打用法，退出码 2）。
+2. **`--session <id>` 有就接、没有就开**：一个参数覆盖两种意图，用户不用记"该 open 还是 new"。但不静默——新建时打印 `会话 xxx（新建，…）`，否则用户分不清"接上了空历史"和"刚开了一个"。
+3. **`--resume` 而一个会话都没有 → 报错退出（码 2）**，不顺手开一个空的：那样用户会以为历史还在。
+4. **`--resume` / `:reset` 都不删文件**：存储只追加，删文件等于把"可回退"丢掉。`:reset` 换成新 id，旧的留着 `--resume` 回去。
+5. **会话 id = `YYYYMMDD-HHMMSS`**：可读、可排序、能敲进 `--session`（uuid 两头不占）；同一秒撞车加 `-2`。旧的 `SESSION_ID = "local"` 删掉，换成 `_new_session_id(store)`（要 `store` 是因为得先问磁盘这个名有没有被占）。
+6. **`--list-sessions` 在进入会话之前处理**：会话 id 是给 `--session` 用的参数，却只能在 REPL 里用 `:sessions` 看到，那就成了"先开门才能拿钥匙"。加一个只列表、列完退出（退出码 0）的参数；与任务 / `--resume` / `--session` 同用直接 `parser.error`。
+
+命名上两处按 review 收紧：`_open_session` → `_resolve_session`（它不一定"打开"什么，不给参数时是新建、`--resume` 时是查最近，"确定用哪个"才准确），返回值从裸 `tuple[Session, str]` 改成 `_ResolvedSession(session, notice)`，调用方写 `resolved_session.session` 而不是 `opened[0]`；`_run` 里的 `last_user` / `fresh` → `last_user_index` / `turn_messages`（前者是下标不是消息，后者是"这一轮的消息"，`fresh` 什么也没说）。
+
+会话说明（`会话 xxx · 接上 N 条历史`）由 `_resolve_session` **返回字符串**、由调用方打印：REPL 要把它排在欢迎横幅之后（否则屏幕第一行是个没解释过的 id），单发模式没有横幅。"说什么"与"什么时候说"分开，两种顺序都对。
+
+落盘失败（`OSError`）只提示一句、继续渲染答案：store 的顺序是"先写盘、成功才更新内存"，失败时磁盘和内存都没有这一轮——两边一致，只是这轮丢了。
+
+新增 REPL 命令：
+
+| 命令 / 参数 | 行为 |
+|---|---|
+| `agentlab --list-sessions`（`-l`） | 启动前就能列会话，列完退出，不进 REPL。会话 id 是给 `--session` 用的，所以必须能在启动前看到——否则想接指定 id 得先进 REPL 敲 `:sessions` 再退出。与任务 / `--resume` / `--session` 同用时 `parser.error`（两件事，"列完还干不干"没有直观答案） |
+| `:sessions` | 列出磁盘上的会话（最近在前），`*` 标出当前。条数用 `store.open()` 读回再数，所以显示的是"下次 `--resume` 真能接上多少条"，不是文件行数 |
+| `:reset` | 换一个新 id 的会话，旧的留在磁盘 |
+| `:q` | 打印 `再见 · 会话 xxx 已落盘` |
+
+验证（`AGENTLAB_SESSIONS` 指到临时目录，避免污染 `~/.agentlab`）：
+
+- **单发一轮落盘**：写入 `20261201-003120.jsonl`，两行（user + assistant）。
+- **换进程 `--resume` 接上**：新进程读到 `会话 20261201-003120 · 接上 2 条历史`，问"我刚才让你记住的暗号是什么"答出「蓝色海豚」——模型本身没有跨会话记忆，答对即证明历史来自文件。
+- **`--session demo` 两次**：第一次打印 `会话 demo（新建，…）`，第二次 `会话 demo · 接上 2 条历史` 并答出上一轮的数字。
+- **三条错误路径**：空目录 `--resume` → `还没有任何会话可以续`（exit 2）；`--session '../../etc/passwd'` → `非法会话 id：…（白名单）`（exit 2）；`--resume --session demo` → `error: --resume 与 --session 不能同时使用`（exit 2）。
+- **REPL 命令**（管道喂 stdin）：横幅 → 会话说明 → `:sessions` 列表（当前行带 `*`，空会话不出现在列表里，因为不落盘）→ `:reset` 换新 id → `:q` 打印会话 id 已落盘。
+- 静态检查：ruff 全过，mypy 19 个源文件无问题。
+
+没做：`--session` 与 `--resume` 之外的"会话管理"子命令（改名/删除/搜索）；`~/.agentlab/sessions` 的容量上限；`SessionStore` 的分页（本地单用户量级够用，真要快得让它缓存元信息）。
+
+## 4. 里程碑
 
 | 里程碑 | 内容 | 状态 |
 |---|---|---|
@@ -796,21 +905,20 @@ README.md 前 3 行是：# MyAgent、空行，以及一句引用语……
 | M2 | `tools/` 工具系统 + 文件工具 | ✅ 完成：`base.py` / `registry.py` / `builtin/fs.py`，由 `make_file_tools()` 一次装配 |
 | M3 | `loop.py` 主循环 | ✅ 完成：`Agent.run()` 调模型 → 执行工具 → 回填 → 再调 |
 | M4 | CLI 客户端、会话、上下文、事件流 | ✅ `cli.py`（3.15）+ `events.py`（见变更记录）；审批随 `shell` 一起做（3.14） |
-| M5 | 泛化：`shell` + 多根授权工作区 + `http` | 🟨 `shell` + 审批 ✅（3.16）；`--allow` 与 `http` 未做。目标是「不只写代码」，见 goal-and-design 1.1 |
-| M6 | 测试、评测、可观测性 | ⬜ |
+| M5 | 泛化：`shell` + `fetch`（+ 多根授权工作区，已放弃） | ✅ `shell` + 审批（3.16）、`fetch`（3.17）；`--allow` 实现后整体回滚。目标是「不只写代码」，见 goal-and-design 1.1 |
+| M6 | 会话落盘与 `--resume`、测试、可观测性 | 🟨 落盘层 ✅（3.18）、CLI 接线 ✅（3.19），测试与可观测性待做 |
 
 ---
 
-## 5. 下一步：多根授权与 `http`（M5 剩余）
+## 5. 下一步：M6（会话落盘 / `--resume`、测试）
 
-已完成：M3 主循环，M4 `session.py`（3.9）/ `context.py`（3.13）/ `cli.py`（3.15）/ `events.py`，以及 M5 开头的 **`shell` + 审批（3.16）**。
+已完成：M1–M5。`agentlab` 现在能读写工作区、跑命令（逐条审批）、读网页。
 
-1. **多根授权工作区（`--allow`）**：fs 工具现在只认一个 `-C/--root`。多根要先定"哪些根可读、哪些可写"，
-   改造点在 `_Workspace`（它只有一个 root），不在各工具。
-2. ~~**`http` / `fetch` 工具**~~ ✅（3.17）：只做 GET + 超时 + 字节/字符双上限，没有做通用 HTTP 客户端。
-3. **shell 仍待补**：后台任务（`&` 与 `wait`）、危险模式清单随实际使用再补。
-
-工具侧遗留口子不变（原子写 3.12、`execute_all` 无并发上限 3.11）：
+1. ~~**会话落盘**~~ ✅（3.18）：JSONL、一会话一文件、坏行跳过。~~**接线**~~ ✅（3.19）：`cli.py` 用 `SessionStore` 替换了 `Session(id="local")`，`--resume`（接最近）+ `--session <id>`（指定 id，没就给该 id 新建）、`:sessions` 列出已有会话、`:q` 打印"已落盘"。注意 `--resume [id]` 这个写法被实测否掉了（`nargs="?"` 会吞掉后面的任务），所以拆成了两个参数。
+2. **测试**：目前全部验证都是 /tmp 脚本 + 真实调用，没有可在 CI 里跑的用例。`pytest` 仍在 dev extras 里，
+   先给 `Workspace.resolve`、`registry` 截断、`context` 压缩这三块补单元测试。
+3. **可观测性**：一次运行的步数/耗时/缓存命中只在结尾行打印，没落盘也没法汇总。
+4. **shell 待补**：后台任务（`&` 与 `wait`）、危险模式清单随实际使用再补。
 
 工具侧遗留口子（现在已经真会执行，风险从"潜在"变"现实"）：
 
@@ -887,6 +995,13 @@ M2 进展：`tools/base.py` ✅（3.6）→ `registry.py` ✅（3.11）→ `buil
 | 2026-11-30 | **新增 `agentlab/tools/builtin/fetch.py`（244 行）：GET 一个 URL 拿文本**（`cli.py` +7 行：导入、注册、system prompt 补一类）。三条边界写在文件头：不审批（无本机副作用，和 read_file 同级）、每次新建 client 不带 cookie/Authorization、协议白名单只放 http/https（`file://` 能读工作区外任意文件，必须在这个工具里拦）。实现上**先限字节再限字符**：`aiter_bytes()` 逐块累计到 512 KB 立即停读，不等 `response.text` 把整页读进内存；再 `truncate_output` 到 12k（头 0.6，网页结论在开头）。二进制按 content-type 拒收并给出"用 shell 落盘"的下一步；4xx/5xx 回 `is_error=True` 但正文照给——服务端说明本身就是模型要的答案。验证：/tmp 脚本 5 条（example.com 200/577 字节、404 回正文、PNG 拒收、docs.python.org 177 KB 截到 12050 字符、`file:///etc/passwd` 被 ToolError 拦）+ 端到端 `agentlab "用 fetch 抓取 https://example.com..."` 2 步答出 Example Domain（in 3551 / out 72 / 1316ms）；ruff + mypy 18 文件全绿 |
 | 2026-11-30 | **修复 `UnicodeEncodeError: surrogates not allowed`**（`llm/openai_compat.py` +31 行）。根因：模型返回的 emoji 代理对被流式分块从中间切开，留下孤立代理项（`\ud83d`），或模型直接吐不配对的高位代理——Python 的 str 允许存，但下一轮请求里 `json.dumps(ensure_ascii=False).encode("utf-8")` 必抛；报错点在 httpx 的 `encode_json`，堆栈完全指不回是历史里哪条消息坏了。两层防线：`decode_response` 入口把孤立代理换成 U+FFFD（源头不污染历史），`encode_messages` 对所有出站文本、工具名、工具参数再洗一遍（**已经坏了的历史不用清会话**，下一轮自动修复）。合法 emoji 不受影响：U+1F600 是合成后的单字符，UTF-8 本就能编码。验证：/tmp 脚本 4 项（清洗不误伤 emoji / 出站编码 188 字节通过 / tool_calls 参数 / 解码侧）+ 真实请求带毒历史（修复前必现，修复后 39 in / 96 out 正常返回）+ CLI 端到端 fetch 任务无回归；ruff + mypy 18 文件全绿 |
 | 2026-11-30 | **输入侧崩溃修复，清洗收敛到一个函数：新增 `agentlab/encodable.py`（33 行，`strip_unencodable`）**（`cli.py` +16 行、`openai_compat.py` 改为 import）。`sys.stdin` 用 surrogateescape 解码（PEP 383）：中英文输入法切换时终端送来半个多字节序列，Python 不报错，而是把每个坏字节换成一个没有字形的标记字符——屏幕上完全看不见，却跟着输入进历史，下一轮在 httpx 的 `encode_json` 里抛 `UnicodeEncodeError`；同一机制也覆盖被切开的 emoji。做法：删掉整个代理区（`\ud800`–`\udfff`）的字符，两类残片一个动作，不再区分"删"与"换 `�`"——后者要两个函数，且删除区间是替换区间的子集，平行命名始终别扭。`_clean_input` 在 REPL 与一次性 argv 两个入口调用；`encode_messages` 的 9 处字段兜底沿用同一函数，旧会话不必清。验证：`你好\udc80世界`→`你好世界`、`x\ud83d`→`x`、正常 😀 原样；ruff + mypy 19 文件全绿 |
+| 2026-11-30 | **多根授权工作区（`--allow`）实现后整体回滚**：功能本身跑通了（只读附加根、`resolve(write=True)` 拒写、附加根路径给绝对路径、`normalize_allow` 去重、端到端两条任务 + 6 组纯逻辑验证），但判定**收益不抵概念成本**——典型场景（参考资料在别处）用换 `-C` 或先把文件拷进工作区就能解决，而它换来一个不对称概念（只读附加根 + 绝对路径规矩），还要在提示词里解释一遍。按"一次一个文件、每步都可验证"的约定直接 `git checkout` 回滚 3 个代码文件 + 3 份文档，代码回到单根 `Workspace`（105 行）；文档只保留决策记录。ruff / mypy 19 文件全绿，端到端任务重跑正常 |
+| 2026-11-30 | **`session.py` 重写：JSONL 落盘（149→293 行）**，M6 第一项开始。`Session` 保持纯数据（id / messages / `append` / `trim`，不碰磁盘），新增 `SessionStore`（`open` / `save` / `ids` / `latest`），删除 Web 时代那个同名类（LRU 表 + 全局锁，按 4.14 约定替换）。一个会话一个 `~/.agentlab/sessions/{id}.jsonl`（`AGENTLAB_SESSIONS` 可覆盖），一条消息一行、带 `type`，格式是自定的 `{role, blocks}` 而不是 OpenAI wire shape——后者会丢掉 `ToolResultBlock.is_error`。四个边界：坏行/未知 `type` 跳过并记 warning（截断的尾行是常态）、未知内容块只跳那一块、id 白名单 `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`（id 会拼成文件名）、写入前 `strip_unencodable`（代理字符会让 `fh.write` 抛 `UnicodeEncodeError`）。`save` 先写盘再更新内存；读回时按 `max_messages` 裁剪（system 保留、tool 不孤立）；空会话不建文件，`latest()` 才不会翻到空壳。验证：`/tmp/verify_session.py` 10 组（落盘/读回逐条相等/is_error 保住/跨进程读回/非法 id 拒绝/坏行跳过/裁剪/surrogate）+ CLI 端到端无回归（3 步 in 5283 / out 206）；ruff + mypy 19 文件全绿。**`cli.py` 尚未接线**，`:q` 仍然丢历史，`--resume` 是下一步 |
+| 2026-11-30 | **`session.py` 命名与签名收紧（review 反馈，293→307 行）**。四件事：① 转换函数改成 `源_to_目标`——`_encode_block`/`_decode_*` → `_block_to_record` / `_message_to_record` / `_record_to_block` / `_record_to_message`（目标叫 record 不叫 dict：dict 是实现细节；`llm/openai_compat.py` 的三个 `encode_*`/`decode_*` 不动，理由见 3.5 的命名决策，模块名已经把目标说清且它们是包外 API）；② 类名 `Sessions` → `SessionStore`（"它就是存会话的仓库"，与 `Session` 一眼能分）；③ `append` → `save`，避免和 `Session.append` 撞名，**仍保留 `*messages` 参数**——只传 `session` 就得在 store 里记"已写到第几条"的游标，而 `trim()` 从头删消息会让游标错位；④ `_read(session_id, path)` 去掉 `path`（自己 `self.path(id)` 推），杜绝 id 与 path 不匹配。验证：`/tmp/verify_session.py` 同 10 组全过、ruff + mypy 19 文件全绿 |
+| 2026-12-01 | **`llm/openai_compat.py` 三个转换函数随 review 全仓统一改名**：`encode_messages` / `encode_tools` / `decode_response` → `messages_to_wire` / `tools_to_wire` / `wire_to_completion`，`_parse_usage` → `_wire_to_usage`；`llm/__init__.py` 的 re-export 与两处 `__all__` 同步，模块 docstring 的命名理由重写。规则：`源_to_目标`，两端都写、顺序固定，目标按**形状**命名（线上 JSON = `wire`，磁盘一行 = `record`）。代价明确：`encode_*` / `decode_*` 曾是 3.5 与 4.11 里写死的决策，本轮把这两节改成"被替代"，历史变更行不动。验证：`/tmp/verify_openai_compat.py` **未重跑**（脚本里还是旧名，本轮无逻辑改动），改为运行时直调三个新名字（`messages_to_wire` → `[{'role': 'user', 'content': '你好'}]`、`tools_to_wire` 两层壳、`wire_to_completion` 认 DeepSeek 的 `prompt_cache_hit_tokens` 得 `cached=2`）+ 真实请求端到端（`agentlab -C /tmp/e2e/project`，2 步 in 3405 / out 103，`list_files` 参数正常）；ruff + mypy 19 文件全绿 |
+| 2026-12-01 | **`cli.py` 接线会话落盘（429→579 行）**，M6 第二项完成：`--resume`（接最近一个）、`--session <id>`（指定 id，有就接上、没有就以该 id 新建）、`:sessions`（列会话，`*` 标当前）、`:reset` 换新 id、`:q` 打印"已落盘"。参数为什么是两个：`--resume [id]` 的 `nargs="?"` 会吞掉后面的任务（实测 `agentlab --resume "任务"` → `prompt=None` 报非法 id），拆开后各自语义唯一，同时给出由 `parser.error` 拒绝。新 id 用 `YYYYMMDD-HHMMSS`（可读、可排序、能敲进 `--session`），同秒撞车加 `-2`；`SESSION_ID = "local"` 删除。会话说明由 `_open_session` 返回字符串而非直接打印，好让 REPL 把它排在横幅之后；落盘失败（`OSError`）只提示不抛，因为 store 是"先盘后内存"、失败时两边都没有这一轮。`:reset`/`--resume` 都不删旧文件（只追加，删了就没法回退）。验证：单发一轮写出 `20261201-003120.jsonl`（2 行）；换进程 `--resume` 读到"接上 2 条历史"并答出上一轮记的暗号「蓝色海豚」（模型无跨会话记忆，答对即证明来自文件）；`--session demo` 两次走通"新建"与"接上 2 条"；三条错误路径（空目录 resume / 非法 id / 参数冲突）退出码均 2；`:sessions`+`:reset`+`:q` 管道喂 stdin 走通；ruff 全过、mypy 19 文件无问题 |
+| 2026-12-01 | **`cli.py` 按 review 收紧命名并补 `--list-sessions`（579→616 行）**：`_open_session` → `_resolve_session`（不给参数是新建、`--resume` 是查最近，"打开"说不准），返回值从裸 `tuple[Session, str]` 换成 `_ResolvedSession(session, notice)`；`_run` 里 `last_user` / `fresh` → `last_user_index` / `turn_messages`（前者是下标，后者是"这一轮的消息"）。新增 `-l/--list-sessions`：不进 REPL 就列会话，解决"想看 id 得先开 REPL"；与任务 / `--resume` / `--session` 同用 `parser.error`。验证：`--list-sessions` 两个会话正常列出、空目录提示、带任务时退出码 2；REPL `:sessions` 仍标 `*`；ruff + mypy 19 文件全绿 |
+| 2026-12-01 | **命名再按 review 收紧**：`main()` 里 `resolved` → `resolved_session`（它不会飞，是个会话）；`ToolResult.ok()` → `ToolResult.success()`（与 `fail` 对称，`ok` 和 `content`/`is_error` 那种字段名混在一起读不出动作），`fs.py` 7 处调用同步；`base.py` 50-59 行。验证：ruff + mypy 19 文件全绿，真实调 `read_file` / `list_files` 走 `success` 分支返回 `is_error=False` |
 
 ### 2026-11-18 的两条调整
 
