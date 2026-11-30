@@ -42,6 +42,7 @@ from rich.console import Console
 from rich.markdown import Markdown
 from rich.markup import escape
 
+from .encodable import strip_unencodable
 from .events import (
     AssistantReplied,
     Event,
@@ -54,6 +55,7 @@ from .llm.base import AuthError, LLMError
 from .llm.openai_compat import DEFAULT_BASE_URL, OpenAIClient
 from .loop import Agent, AgentResult, StepLimitError
 from .session import Session
+from .tools.builtin.fetch import make_fetch_tool
 from .tools.builtin.fs import make_file_tools
 from .tools.builtin.shell import Approver, make_shell_tool
 from .tools.registry import ToolRegistry
@@ -63,8 +65,9 @@ log = logging.getLogger("agentlab.cli")
 
 SYSTEM_PROMPT = """你是运行在用户本机终端里的 agent，工作区根目录是 {root}。
 
-工具分两类：
+工具分三类：
 - 文件：list_files / read_file / grep / write_file / edit_file。路径必须在工作区内。
+- 网络：fetch。GET 一个 http/https 地址，返回状态码与正文。只读、无副作用，不需要确认。
 - shell：在工作区根目录执行一条命令（测试、构建、git、格式转换）。**每次执行前，
   用户都会看到完整命令并要求确认**，所以命令要写完整、能独立读懂。
 
@@ -132,7 +135,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if args.prompt:
             # 单发模式也是一次 run：同样给一个会话对象，形状与 REPL 里一致。
-            _run(console, options, args.prompt, Session(id=SESSION_ID))
+            _run(console, options, _clean_input(args.prompt), Session(id=SESSION_ID))
             return 0
         _interactive_loop(console, options)
     except KeyboardInterrupt:
@@ -180,6 +183,7 @@ async def _ask(
     registry = ToolRegistry()
     for tool in make_file_tools(options.root):
         registry.register(tool)
+    registry.register(make_fetch_tool())
     # approve 只透传，不看内容：`_ask` 的职责是"跑任务"，不该知道终端长什么样。
     registry.register(make_shell_tool(options.root, approve))
     agent = Agent(
@@ -215,6 +219,18 @@ def _client(model: str | None) -> OpenAIClient:
 # ---------------------------------------------------------------------------
 
 
+def _clean_input(text: str) -> str:
+    """终端读进来的一行，先洗掉"看不见的坏字符"再进历史。
+
+    `sys.stdin` 遇到不合法的 UTF-8 字节不报错，而是把它们换成没有字形的标记字符
+    （PEP 383）。中英文输入法切换时终端可能多送半个字节，于是输入里夹了一个屏幕
+    上完全看不见的字符；它跟着进历史，下一轮请求编码时才抛 `UnicodeEncodeError`。
+
+    粘贴的文本里也可能带半个 emoji，同样是编不出去的残片，一并删掉。
+    """
+    return strip_unencodable(text)
+
+
 def _interactive_loop(console: Console, options: _Options) -> None:
     """REPL：读一行（Read）→ 跑一次 run（Eval）→ 打印（Print）→ 回到读，直到 EOF/退出。
 
@@ -233,7 +249,7 @@ def _interactive_loop(console: Console, options: _Options) -> None:
     session = Session(id=SESSION_ID)
     while True:
         try:
-            line = console.input("[bold cyan]›[/] ").strip()
+            line = _clean_input(console.input("[bold cyan]›[/] ")).strip()
         except (EOFError, KeyboardInterrupt):
             console.print("\n[dim]再见[/]")
             return

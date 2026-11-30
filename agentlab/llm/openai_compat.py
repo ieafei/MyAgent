@@ -27,6 +27,7 @@ from collections.abc import Sequence
 
 import httpx
 
+from agentlab.encodable import strip_unencodable
 from agentlab.llm.base import (
     AuthError,
     BadRequestError,
@@ -83,7 +84,7 @@ def encode_messages(messages: Sequence[Message]) -> list[dict[str, object]]:
                     {
                         "role": "tool",
                         "tool_call_id": block.tool_call_id,
-                        "content": block.content,
+                        "content": strip_unencodable(block.content),
                         # is_error 在 OpenAI 协议里没有对应字段，这里丢弃；
                         # 它是给我们自己的日志和 UI 看的。
                     }
@@ -91,7 +92,7 @@ def encode_messages(messages: Sequence[Message]) -> list[dict[str, object]]:
             continue
 
         if msg.role == "assistant":
-            text = msg.text()
+            text = strip_unencodable(msg.text())
             calls = msg.tool_calls()
             if not text and not calls:
                 # 提前拦，比让服务端回一个看不懂的 400 强。
@@ -107,11 +108,11 @@ def encode_messages(messages: Sequence[Message]) -> list[dict[str, object]]:
                         "id": call.id,
                         "type": "function",
                         "function": {
-                            "name": call.name,
+                            "name": strip_unencodable(call.name),
                             # arguments 本来就是 JSON 字符串，**原样透传**。
                             # 再 json.dumps 一次会变成双层转义，模型收到的参数是
                             # 一个没人能解析的字符串。
-                            "arguments": call.arguments or "{}",
+                            "arguments": strip_unencodable(call.arguments) or "{}",
                         },
                     }
                     for call in calls
@@ -119,7 +120,7 @@ def encode_messages(messages: Sequence[Message]) -> list[dict[str, object]]:
             out.append(item)
             continue
 
-        out.append({"role": msg.role, "content": msg.text()})
+        out.append({"role": msg.role, "content": strip_unencodable(msg.text())})
 
     return out
 
@@ -189,7 +190,9 @@ def decode_response(data: dict[str, object], model: str) -> Completion:
 
     content = raw_message.get("content")
     if isinstance(content, str) and content:
-        blocks.append(TextBlock(content))
+        # 源头就洗净：脏字符一旦进了历史，会随每一轮请求被重新编排出去，
+        # 而且下一轮才在 httpx 里炸，堆栈指不回这里。
+        blocks.append(TextBlock(strip_unencodable(content)))
 
     # 思考过程只取出来看，不进消息：DeepSeek 的 reasoner 明确拒绝回传
     # reasoning_content（400），放在 Completion 上最安全。
@@ -197,7 +200,7 @@ def decode_response(data: dict[str, object], model: str) -> Completion:
     for key in ("reasoning_content", "reasoning"):
         raw_reasoning = raw_message.get(key)
         if isinstance(raw_reasoning, str) and raw_reasoning:
-            reasoning = raw_reasoning
+            reasoning = strip_unencodable(raw_reasoning)
             break
 
     raw_calls = raw_message.get("tool_calls")
@@ -214,8 +217,8 @@ def decode_response(data: dict[str, object], model: str) -> Completion:
             blocks.append(
                 ToolCallBlock(
                     id=str(raw_call.get("id") or ""),
-                    name=str(fn.get("name") or ""),
-                    arguments=str(arguments or "{}"),
+                    name=strip_unencodable(str(fn.get("name") or "")),
+                    arguments=strip_unencodable(str(arguments or "{}")),
                 )
             )
 

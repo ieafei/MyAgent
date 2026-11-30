@@ -1,6 +1,6 @@
 # MyAgent · 当前进展
 
-> 最后更新：2026-11-26
+> 最后更新：2026-11-30
 > 文档目的：记录"现在到哪一步了"，方便随时中断、随时接上。
 
 ---
@@ -9,15 +9,15 @@
 
 | 项 | 值 |
 |---|---|
-| 当前阶段 | **M5 进行中；最终目标已调整为「本地通用 work agent」，不只写代码**（见 goal-and-design 1.1 / 1.4）：形态是 CLI 单进程一个 REPL、会话归 session 层、`Agent` 每次 run 重建（4.14）、危险动作当场审批。**Web 壳（`main.py` + `frontend/` + `serve.sh`）已删除**，CLI 是唯一对外形态。已落地：M3 主循环 ✅、M4 `session.py` ✅ / `context.py` ✅ / **`cli.py` ✅（3.15）**；权限层已整个撤掉（`policy.py` → `PathRules` → 无，见 3.14），`.env` / `log/` 目前不设防，等 `shell` 的审批回路一起重新设计；M4 ✅（`on_event` 边跑边说，见变更记录）、**M5 `shell` ✅ + 审批回路 ✅（3.16）**；下一步是多根授权工作区（`--allow`）与 `http`。SSE 不做 |
-| 已完成文件 | `agentlab/` 下 15 个（`__init__`、`types`、`loop`、`session`、`context`、`cli`、`llm/` 3 个、`tools/` 3 个、`tools/builtin/` 3 个）；`agentlab` 命令由 `pyproject.toml` 的 console script 提供 |
-| 可运行能力 | **`agentlab` 命令可用**（3.15）：不带参数进 REPL（一个进程一个会话，历史在内存里，`:q` 退出即丢），带一句话跑完就退出。5 个 fs 工具 + 1 个 shell 挂在 `-C/--root` 指定的根（默认 cwd），fs 越界路径由 `_Workspace.resolve()` 拦下。渲染是"过程事件流 + 回答 + 账"：跑的时候就在刷（每步一行、每个工具两行：参数 / 结果字符数），结束时打 Markdown 回答和一行账（步数 / in / out / 缓存 / 耗时）；逐 token 流式不做。错误在 `_run` 里消化成人话：`StepLimitError`、`AuthError`、其他 `LLMError` 各一条，REPL 不退出。库内能力：工具并行执行、结果回填、再问一轮、读错路径会自己改用 `list_files`、`session.py` 按 `session_id` 续聊、`context.py` 按预算压历史。**shell 已可用**（3.16）：命令在工作区根执行，执行前把完整命令打出来问 y/N；非交互输入与无审批回调一律拒绝；超时杀整个进程组；`rm -rf /`、`sudo`、`curl \| sh` 等 6 条模式直接拒。文件工具仍无权限层：`.env`、`log/` 能读能搜（3.14），但 shell 会先问人 |
+| 当前阶段 | **M5 进行中；最终目标已调整为「本地通用 work agent」，不只写代码**（见 goal-and-design 1.1 / 1.4）：形态是 CLI 单进程一个 REPL、会话归 session 层、`Agent` 每次 run 重建（4.14）、危险动作当场审批。**Web 壳（`main.py` + `frontend/` + `serve.sh`）已删除**，CLI 是唯一对外形态。已落地：M3 主循环 ✅、M4 `session.py` ✅ / `context.py` ✅ / **`cli.py` ✅（3.15）**；权限层已整个撤掉（`policy.py` → `PathRules` → 无，见 3.14），`.env` / `log/` 目前不设防，等 `shell` 的审批回路一起重新设计；M4 ✅（`on_event` 边跑边说，见变更记录）、**M5 `shell` ✅ + 审批回路 ✅（3.16）、`fetch` ✅（3.17）**；下一步只剩多根授权工作区（`--allow`）。SSE 不做 |
+| 已完成文件 | `agentlab/` 下 19 个（`__init__`、`types`、`events`、`encodable`、`loop`、`session`、`context`、`cli`、`llm/` 3 个、`tools/` 4 个、`tools/builtin/` 4 个）；`agentlab` 命令由 `pyproject.toml` 的 console script 提供 |
+| 可运行能力 | **`agentlab` 命令可用**（3.15）：不带参数进 REPL（一个进程一个会话，历史在内存里，`:q` 退出即丢），带一句话跑完就退出。5 个 fs 工具 + 1 个 shell 挂在 `-C/--root` 指定的根（默认 cwd），fs 越界路径由 `_Workspace.resolve()` 拦下。渲染是"过程事件流 + 回答 + 账"：跑的时候就在刷（每步一行、每个工具两行：参数 / 结果字符数），结束时打 Markdown 回答和一行账（步数 / in / out / 缓存 / 耗时）；逐 token 流式不做。错误在 `_run` 里消化成人话：`StepLimitError`、`AuthError`、其他 `LLMError` 各一条，REPL 不退出。库内能力：工具并行执行、结果回填、再问一轮、读错路径会自己改用 `list_files`、`session.py` 按 `session_id` 续聊、`context.py` 按预算压历史。**shell 已可用**（3.16）：命令在工作区根执行，执行前把完整命令打出来问 y/N；非交互输入与无审批回调一律拒绝；超时杀整个进程组；`rm -rf /`、`sudo`、`curl \| sh` 等 6 条模式直接拒。文件工具仍无权限层：`.env`、`log/` 能读能搜（3.14），但 shell 会先问人。**fetch 已可用**（3.17）：只发 GET、每次新建连接不带任何凭据、只放 http/https；先限 512 KB 字节再限 12k 字符；二进制只回类型与大小 |
 | 测试 | 无 pytest 用例（4 个集成测试已按决定删除）；验证方式：纯逻辑文件用 `/tmp` 脚本贴真实输出，端到端用 `agentlab "..."` 真跑一条任务并贴输出 |
-| 代码规模 | 源码约 2607 行（types 278 / llm 585 / tools 448 / builtin 794 / loop 174 / session 137 / context 162 / cli 397 / 包入口 7） |
+| 代码规模 | 源码约 2851 行（types 278 / llm 585 / tools 553 / builtin 1038 / loop 174 / session 137 / context 162 / cli 416 / 包入口 7） |
 | 运行环境 | WSL2 Ubuntu 24.04 · Python 3.14.4 · uv 0.13.9 · venv |
 | 依赖状态 | 已安装（httpx / rich / jsonschema / python-dotenv / ruff / mypy / types-jsonschema；`fastapi` / `uvicorn` 已从 `pyproject.toml` 移除，venv 里尚存但不再被 import；`pytest` 仍在 dev extras 里，仓库暂无测试文件） |
 
-一句话：**`agentlab` 现在能在终端里真干活了——`agentlab "把 README 前 3 行概括一下"` 它会自己调 `read_file`、回填结果、给出回答，下一句话还接得上上一句。执行期间屏幕不再静着：第几步、要调什么工具、成了没有，边跑边刷。它也能跑命令了，但每条命令执行前都会先把完整命令摆到你面前问一句（M5 开头）。下一步是多根授权工作区与 `http`。**
+一句话：**`agentlab` 现在能在终端里真干活了——`agentlab "把 README 前 3 行概括一下"` 它会自己调 `read_file`、回填结果、给出回答，下一句话还接得上上一句。执行期间屏幕不再静着：第几步、要调什么工具、成了没有，边跑边刷。它也能跑命令了，但每条命令执行前都会先把完整命令摆到你面前问一句（M5 开头）；也能读网页和接口了（fetch，只发 GET、不带凭据）。下一步是多根授权工作区。**
 
 ---
 
@@ -31,7 +31,8 @@ MyAgent/
 │   ├── loop.py             ← ✅ agent 主循环：调模型 → 执行工具 → 回填 → 再调（174 行）
 │   ├── session.py          ← ✅ 会话存储：按 id 存历史 + 成对裁剪 + 每会话一把锁（137 行）
 │   ├── context.py          ← ✅ 上下文预算：超 token 先压早期工具结果，再成对丢消息（162 行）
-│   ├── cli.py              ← ✅ 终端客户端：REPL + 一次性模式 + 轨迹渲染（322 行）
+│   ├── cli.py              ← ✅ 终端客户端：REPL + 一次性模式 + 轨迹渲染（431 行）
+│   ├── encodable.py        ← ✅ 删掉编不进 UTF-8 的字符（33 行）
 │   ├── llm/                ← 模型适配层
 │   │   ├── __init__.py     ← ✅ 导出契约
 │   │   ├── base.py         ← ✅ 错误分类 + LLMClient 接口
@@ -42,7 +43,9 @@ MyAgent/
 │       ├── registry.py     ← ✅ 注册表：查表/解析/校验/超时/兜异常/截断（233 行）
 │       └── builtin/        ← ✅ 内置工具
 │           ├── __init__.py ← ✅ 不 re-export（工具必须显式构造）
-│           └── fs.py       ← ✅ 5 个文件工具 + 工作区越界检查（518 行，无权限层）
+│           ├── fs.py       ← ✅ 5 个文件工具 + 工作区越界检查（441 行，无权限层）
+│           ├── shell.py    ← ✅ 命令执行 + 审批 + 危险模式前置拒（270 行）
+│           └── fetch.py    ← ✅ GET 网页/接口，二进制拒收（244 行）
 ├── docs/
 │   ├── goal-and-design.md  ← 目标与实现方式
 │   ├── working-agreement.md← 协作约定（怎么写、怎么讲）
@@ -804,8 +807,7 @@ README.md 前 3 行是：# MyAgent、空行，以及一句引用语……
 
 1. **多根授权工作区（`--allow`）**：fs 工具现在只认一个 `-C/--root`。多根要先定"哪些根可读、哪些可写"，
    改造点在 `_Workspace`（它只有一个 root），不在各工具。
-2. **`http` / `fetch` 工具**：没有本机副作用，不需要审批；先只做 GET + 超时 + 大小上限，
-   别一上来就做通用 HTTP 客户端。
+2. ~~**`http` / `fetch` 工具**~~ ✅（3.17）：只做 GET + 超时 + 字节/字符双上限，没有做通用 HTTP 客户端。
 3. **shell 仍待补**：后台任务（`&` 与 `wait`）、危险模式清单随实际使用再补。
 
 工具侧遗留口子不变（原子写 3.12、`execute_all` 无并发上限 3.11）：
@@ -882,6 +884,9 @@ M2 进展：`tools/base.py` ✅（3.6）→ `registry.py` ✅（3.11）→ `buil
 | 2026-11-27 | **新增 `agentlab/cli.py`（322 行）：终端客户端，`agentlab` 命令可用**。REPL（一个进程一个会话、历史在内存）+ 一次性模式（`agentlab "任务"`）；回答用 `rich.Markdown`，轨迹一行一个工具调用（按 `user` 消息切本轮，不按长度），末尾一行账（步数 / in / out / 缓存 / 耗时 / 模型）；`-C` 换工作区根（不改进程 cwd）、`--max-steps`、`--model`、`-v` 打开 `[loop]`/`[think]` 日志。每个任务重建 `AsyncClient`：`asyncio.run` 每次新建 loop，换来 Ctrl-C 干净中断。实测：一次性模式 `steps=2`、多轮记住 `42`、`--max-steps 1` / 缺 key / 工作区不存在三条错误路径均无 traceback。另外发现模型会自作主张写 `MEMORY.md`，默认 system prompt 补了"不要新建记忆/笔记文件" |
 | 2026-11-27 | **新增 `agentlab/events.py`：run 过程事件，边跑边说**（`loop.py` +58 行、`cli.py` +41/-25 行、`events.py` 约 150 行）。四个事件 `StepStarted` / `AssistantReplied` / `ToolCallStarted` / `ToolCallFinished`，`type` 分别是 `step_start` / `assistant_reply` / `tool_call` / `tool_result`；字段只有标量与 `Usage`，为 4.14 R4 的 JSONL 落盘留好形状。`Agent.run(..., on_event=)` 逐个发出；`_emit` 吞掉订阅者异常只记日志（画不出来不该丢结果）。CLI 侧 `_stream_handler` 边跑边画：`· 第 N 步` / `↳ 工具 参数` / `✓ 工具 · 94 字符`，收尾 `_render` 只留回答与账，`_trail` 删除（否则轨迹会被打两遍）。两条取舍：工具结果只发 `chars` 不发正文（正文已在轨迹与会话，两个真相必然对不上）；不做逐 token 流式（要动 `LLMClient.complete` 返回类型）。验证：真实任务输出 `· 第 1 步 / ↳ read_file {...} / ✓ read_file · 94 字符 / · 第 2 步 / 回答 / 2 步 · in 2450`；REPL 两轮仍接得上历史（首轮 in 2442，第二句 in 1335）；ruff + mypy 15 文件全绿 |
 | 2026-11-28 | **新增 `agentlab/tools/builtin/shell.py`（267 行）+ 审批回路（3.16）**。`Shell` 固定 cwd 为工作区根，`create_subprocess_shell` + `start_new_session`，超时 `killpg` 连子孙进程一起杀；stdout/stderr 分开标记、退出码写头部、超长走 `truncate_output`（16k，头 0.3）。审批 `Approver` 由 CLI 注入，无回调/非 TTY 一律拒绝（fail-closed）；CLI `_approval` 打印"即将执行 $ 命令"、`to_thread` 读 y/N、每 run 一把锁串行化。`Tool.tool_timeout_s` 允许覆写，`Shell` 设 3600 秒——基类默认的 30 秒会把"人思考"算成工具超时。6 条危险模式直接拒，docstring 明确"不是安全边界"。验证：脚本 12 项（cwd / stderr / exit 3 / 无审批 / 拒绝 / 危险判断 / 正常 `rm -rf build/` 不误挡 / 超时无残留 / 截断）+ 端到端两条（非 TTY 拒绝后模型如实报告；伪 TTY 喂 y 执行 `echo hello`，2 步、退出码 0） |
+| 2026-11-30 | **新增 `agentlab/tools/builtin/fetch.py`（244 行）：GET 一个 URL 拿文本**（`cli.py` +7 行：导入、注册、system prompt 补一类）。三条边界写在文件头：不审批（无本机副作用，和 read_file 同级）、每次新建 client 不带 cookie/Authorization、协议白名单只放 http/https（`file://` 能读工作区外任意文件，必须在这个工具里拦）。实现上**先限字节再限字符**：`aiter_bytes()` 逐块累计到 512 KB 立即停读，不等 `response.text` 把整页读进内存；再 `truncate_output` 到 12k（头 0.6，网页结论在开头）。二进制按 content-type 拒收并给出"用 shell 落盘"的下一步；4xx/5xx 回 `is_error=True` 但正文照给——服务端说明本身就是模型要的答案。验证：/tmp 脚本 5 条（example.com 200/577 字节、404 回正文、PNG 拒收、docs.python.org 177 KB 截到 12050 字符、`file:///etc/passwd` 被 ToolError 拦）+ 端到端 `agentlab "用 fetch 抓取 https://example.com..."` 2 步答出 Example Domain（in 3551 / out 72 / 1316ms）；ruff + mypy 18 文件全绿 |
+| 2026-11-30 | **修复 `UnicodeEncodeError: surrogates not allowed`**（`llm/openai_compat.py` +31 行）。根因：模型返回的 emoji 代理对被流式分块从中间切开，留下孤立代理项（`\ud83d`），或模型直接吐不配对的高位代理——Python 的 str 允许存，但下一轮请求里 `json.dumps(ensure_ascii=False).encode("utf-8")` 必抛；报错点在 httpx 的 `encode_json`，堆栈完全指不回是历史里哪条消息坏了。两层防线：`decode_response` 入口把孤立代理换成 U+FFFD（源头不污染历史），`encode_messages` 对所有出站文本、工具名、工具参数再洗一遍（**已经坏了的历史不用清会话**，下一轮自动修复）。合法 emoji 不受影响：U+1F600 是合成后的单字符，UTF-8 本就能编码。验证：/tmp 脚本 4 项（清洗不误伤 emoji / 出站编码 188 字节通过 / tool_calls 参数 / 解码侧）+ 真实请求带毒历史（修复前必现，修复后 39 in / 96 out 正常返回）+ CLI 端到端 fetch 任务无回归；ruff + mypy 18 文件全绿 |
+| 2026-11-30 | **输入侧崩溃修复，清洗收敛到一个函数：新增 `agentlab/encodable.py`（33 行，`strip_unencodable`）**（`cli.py` +16 行、`openai_compat.py` 改为 import）。`sys.stdin` 用 surrogateescape 解码（PEP 383）：中英文输入法切换时终端送来半个多字节序列，Python 不报错，而是把每个坏字节换成一个没有字形的标记字符——屏幕上完全看不见，却跟着输入进历史，下一轮在 httpx 的 `encode_json` 里抛 `UnicodeEncodeError`；同一机制也覆盖被切开的 emoji。做法：删掉整个代理区（`\ud800`–`\udfff`）的字符，两类残片一个动作，不再区分"删"与"换 `�`"——后者要两个函数，且删除区间是替换区间的子集，平行命名始终别扭。`_clean_input` 在 REPL 与一次性 argv 两个入口调用；`encode_messages` 的 9 处字段兜底沿用同一函数，旧会话不必清。验证：`你好\udc80世界`→`你好世界`、`x\ud83d`→`x`、正常 😀 原样；ruff + mypy 19 文件全绿 |
 
 ### 2026-11-18 的两条调整
 
@@ -909,6 +914,7 @@ M2 进展：`tools/base.py` ✅（3.6）→ `registry.py` ✅（3.11）→ `buil
 | 会话无鉴权 | 知道 `session_id` 就能接上别人的对话 | 单机自用可接受；对外开放前必须加身份校验 |
 | **工具能读到 `log/` 里的历史对话** | 实测模型为回答"我叫什么"去 `grep log/`，从别的会话日志里翻出了名字——等于绕过会话隔离 | ⚠️ 曾经用黑名单修过，现**已随权限层一起撤掉**（3.14）：当前不设防，重新设计前不要把含隐私的仓库交给它 |
 | **工具能读到 `.env` 里的凭据** | 找配置时模型会直接 `read_file .env`，真 key 会进 prompt、进日志 | ⚠️ 同上，随权限层撤掉而暴露。缓解：别在有真凭据的目录里跑，或先用 `.env` 外的方式注入 |
+| **fetch 能访问内网** | 模型可以 GET `http://127.0.0.1:8080/admin`、`http://192.168.x.x/` 这类只在本机/局域网可达的管理面——不审批，也不受工作区限制 | 单机自用可接受；对外开放前要在 `_get_url_arg` 拒掉回环与私网段（并考虑重定向后的地址） |
 | 回答不是逐字出现的 | 过程能看见了，但模型正文仍整包返回，长回答要等完才一次性出现 | 逐 token 流式要改 `LLMClient.complete` 的返回类型与 `loop` 的拼装，属于独立一件事，先不做 |
 | 工具结果会撑爆上下文 | 读大文件后 input tokens 快速上涨（实测单任务已 2200+，会话续聊后还会叠加） | `context.py` 压缩早期工具结果（M4 剩余项） |
 | 每次验证都花一次真实调用 | 调试时频繁重启 + curl 会累积费用 | 已确认接受；请求都极短，成本以分计 |

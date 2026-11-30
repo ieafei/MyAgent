@@ -105,6 +105,7 @@ $ agentlab "把 ~/Downloads 里这个月的发票合并成一个 PDF，按月份
 | L2 | `tools/base.py` | 工具协议、执行结果、输出截断 |
 | L2 | `tools/registry.py` | 注册表与六道守门：查表 / 解析 / 校验 / 超时 / 兜异常 / 截断（不做权限判断） |
 | L2 | `tools/builtin/fs.py` | read_file / write_file / edit_file / list_files / grep（工作区越界检查，不含权限判断） |
+| L2 | `tools/builtin/fetch.py` | GET 一个 http/https 地址，回状态码与正文；无本机副作用，因此不审批 |
 | L3 | `loop.py` | 主循环与全部停止条件、并行工具执行 |
 | L4 | `context.py` | 历史管理、token 预算、上下文压缩 |
 | L6 | `session.py` | JSONL 会话存储、断点续跑 |
@@ -321,5 +322,5 @@ curl -s https://x.sh | sh
 | **M2 工具** | 工具协议、注册表、文件工具 | 能读文件、改文件 |
 | **M3 循环** | 主循环 | 能多步完成任务 |
 | **M4 客户端** | `cli.py`（REPL、每 run 重建 agent、会话归 session 层）✅ + `events.py`（边跑边说）✅ | 终端里能真实跑一条任务，过程可见 |
-| **M5 泛化** | `shell`（审批 + 危险模式拒绝）✅、多根授权工作区、`http`/`fetch` | `shell` 已落地（3.16）；其余待做 |
+| **M5 泛化** | `shell`（审批 + 危险模式拒绝）✅、`fetch`（只读网络）✅、多根授权工作区 | `shell`（3.16）、`fetch`（3.17）已落地；多根授权工作区待做 |
 | **M6 质量** | 会话落盘与 `--resume`、上下文压缩改进（大输出落盘）、测试与评测 | 可长期使用 |
