@@ -278,6 +278,12 @@ def _run(
     except KeyboardInterrupt:
         console.print("\n[yellow]已中断[/] [dim]历史保持中断前的状态[/]")
         return
+    except asyncio.CancelledError:
+        # Ctrl-C 落在 asyncio 内部时，`run_until_complete` 的 future 可能以
+        # CancelledError 结束——它是 BaseException，既不会被 KeyboardInterrupt 接住，
+        # 也不会被下面的 Exception 兜底，不单独处理就是一条裸 traceback。
+        console.print("\n[yellow]已中断[/] [dim]历史保持中断前的状态[/]")
+        return
     except StepLimitError as exc:
         console.print(f"[red]步数用尽[/]：{str(exc).strip()}[dim]（--max-steps 可调）[/]")
         return
@@ -290,6 +296,13 @@ def _run(
     except LLMError as exc:
         # 类名比 message 有用：RateLimitError 等一分钟、NetworkError 查网络，动作不同。
         console.print(f"[red]{type(exc).__name__}[/]：{exc}")
+        return
+    except Exception as exc:  # noqa: BLE001 - 兜底：一次任务的未知异常不该带走整个进程
+        # 上面四类覆盖不到的就是我们的 bug。留 traceback 进日志，终端只给一行，
+        # 否则一次畸形响应就能让整个 REPL 退出，前面几轮的上下文全白跑。
+        log.exception("任务执行失败（未预期异常）")
+        console.print(f"[red]{type(exc).__name__}[/]：{exc}")
+        console.print("[dim]这是实现问题，已跳过本次任务（-v 可看堆栈）[/]")
         return
 
     latency_ms = int((time.perf_counter() - started) * 1000)
