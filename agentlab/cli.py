@@ -68,6 +68,7 @@ from .llm.base import AuthError, LLMError
 from .llm.openai_compat import DEFAULT_BASE_URL, OpenAIClient
 from .loop import Agent, AgentResult, StepLimitError
 from .session import Session, SessionStore
+from .spill import SpillStore
 from .tools.builtin.fetch import make_fetch_tool
 from .tools.builtin.fs import make_file_tools
 from .tools.builtin.shell import Approver, make_shell_tool
@@ -347,12 +348,15 @@ async def _ask(
     选后者：一行 `asyncio.run` 换来 Ctrl-C 干净中断，值。
     """
     client = _client(options.model)
-    registry = ToolRegistry()
+    # 大输出的副本写在工作区里：`read_file` 的沙箱本来就能读到它，模型照提示语里的路径
+    # 就能把被压缩掉的全文读回来，不必重跑一遍命令。
+    spill = SpillStore(options.root)
+    registry = ToolRegistry(spill=spill)
     for tool in make_file_tools(options.root):
         registry.register(tool)
-    registry.register(make_fetch_tool())
+    registry.register(make_fetch_tool(spill))
     # approve 只透传，不看内容：`_ask` 的职责是"跑任务"，不该知道终端长什么样。
-    registry.register(make_shell_tool(options.root, approve))
+    registry.register(make_shell_tool(options.root, approve, spill))
     agent = Agent(
         client=client,
         registry=registry,

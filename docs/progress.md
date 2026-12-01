@@ -13,7 +13,7 @@
 | 已完成文件 | `agentlab/` 下 20 个（`__init__`、`types`、`events`、`encodable`、`loop`、`session`、`context`、`cli`、`ledger`、`llm/` 3 个、`tools/` 4 个、`tools/builtin/` 4 个）；`agentlab` 命令由 `pyproject.toml` 的 console script 提供 |
 | 可运行能力 | **`agentlab` 命令可用**（3.15）：不带参数进 REPL（历史落盘到 `~/.agentlab/sessions/`，`:q` 之后 `--resume` 能接上；`:sessions` 列出已有会话），带一句话跑完也落盘。5 个 fs 工具 + 1 个 shell 挂在 `-C/--root` 指定的根（默认 cwd），fs 越界路径由 `Workspace.resolve()` 拦下。渲染是"过程事件流 + 回答 + 账"：跑的时候就在刷（每步一行、每个工具两行：参数 / 结果字符数），结束时打 Markdown 回答和一行账（步数 / in / out / 缓存 / 耗时）；逐 token 流式不做。错误在 `_run` 里消化成人话：`StepLimitError`、`AuthError`、其他 `LLMError` 各一条，REPL 不退出。库内能力：工具并行执行、结果回填、再问一轮、读错路径会自己改用 `list_files`、`session.py` 按 `session_id` 续聊、`context.py` 按预算压历史。**shell 已可用**（3.16）：命令在工作区根执行，执行前把完整命令打出来问 y/N；非交互输入与无审批回调一律拒绝；超时杀整个进程组；`rm -rf /`、`sudo`、`curl \| sh` 等 6 条模式直接拒。文件工具仍无权限层：`.env`、`log/` 能读能搜（3.14），但 shell 会先问人。**fetch 已可用**（3.17）：只发 GET、每次新建连接不带任何凭据、只放 http/https；先限 512 KB 字节再限 12k 字符；二进制只回类型与大小 |
 | 测试 | 无 pytest 用例（4 个集成测试已按决定删除）；验证方式：纯逻辑文件用 `/tmp` 脚本贴真实输出，端到端用 `agentlab "..."` 真跑一条任务并贴输出 |
-| 代码规模 | 源码约 4343 行（types 278 / events 134 / encodable 33 / llm 608 / tools 550 / builtin 963 / loop 246 / session 307 / context 162 / cli 716 / ledger 339 / 包入口 7，含注释与 docstring） |
+| 代码规模 | 源码约 4503 行（types 278 / events 134 / encodable 33 / llm 599 / tools 615 / builtin 988 / loop 246 / session 307 / context 162 / cli 720 / ledger 342 / spill 72 / 包入口 7，含注释与 docstring） |
 | 运行环境 | WSL2 Ubuntu 24.04 · Python 3.14.4 · uv 0.13.9 · venv |
 | 依赖状态 | 已安装（httpx / rich / jsonschema / python-dotenv / ruff / mypy / types-jsonschema；`fastapi` / `uvicorn` 已从 `pyproject.toml` 移除，venv 里尚存但不再被 import；`pytest` 仍在 dev extras 里，仓库暂无测试文件） |
 
@@ -28,25 +28,26 @@ MyAgent/
 ├── agentlab/               ← Python 包
 │   ├── __init__.py         ← ✅ 版本号 + 导出 Agent / AgentResult / StepLimitError
 │   ├── types.py            ← ✅ 数据契约（OpenAI 格式）
-│   ├── loop.py             ← ✅ agent 主循环：调模型 → 执行工具 → 回填 → 再调（174 行）
+│   ├── loop.py             ← ✅ agent 主循环：调模型 → 执行工具 → 回填 → 再调（246 行）
 │   ├── session.py          ← ✅ 会话：按 id 存历史 + 成对裁剪 + JSONL 落盘（307 行）
 │   ├── context.py          ← ✅ 上下文预算：超 token 先压早期工具结果，再成对丢消息（162 行）
-│   ├── cli.py              ← ✅ 终端客户端：REPL + 一次性模式 + 轨迹渲染 + `--stats`（716 行）
-│   ├── ledger.py           ← ✅ 运行账本：一次运行一行 JSONL + 汇总（339 行，3.21 已接线）
+│   ├── cli.py              ← ✅ 终端客户端：REPL + 一次性模式 + 轨迹渲染 + `--stats`（720 行）
+│   ├── ledger.py           ← ✅ 运行账本：一次运行一行 JSONL + 汇总（342 行）
+│   ├── spill.py            ← ✅ 大输出副本：超长工具结果落盘，路径回填给模型（72 行）
 │   ├── encodable.py        ← ✅ 删掉编不进 UTF-8 的字符（33 行）
 │   ├── llm/                ← 模型适配层
 │   │   ├── __init__.py     ← ✅ 导出契约
 │   │   ├── base.py         ← ✅ 错误分类 + LLMClient 接口
-│   │   └── openai_compat.py← ✅ OpenAI 兼容适配器（375 行）
+│   │   └── openai_compat.py← ✅ OpenAI 兼容适配器（381 行）
 │   └── tools/              ← 工具层
 │       ├── __init__.py     ← ✅ 只导出协议层
-│       ├── base.py         ← ✅ Tool / ToolResult / 截断（188 行）
-│       ├── registry.py     ← ✅ 注册表：查表/解析/校验/超时/兜异常/截断（233 行）
+│       ├── base.py         ← ✅ Tool / ToolResult / 截断 / 落盘提示（242 行）
+│       ├── registry.py     ← ✅ 注册表：查表/解析/校验/超时/兜异常/截断（246 行）
 │       └── builtin/        ← ✅ 内置工具
 │           ├── __init__.py ← ✅ 不 re-export（工具必须显式构造）
 │           ├── fs.py       ← ✅ 5 个文件工具 + 工作区越界检查（441 行，无权限层）
-│           ├── shell.py    ← ✅ 命令执行 + 审批 + 危险模式前置拒（270 行）
-│           └── fetch.py    ← ✅ GET 网页/接口，二进制拒收（244 行）
+│           ├── shell.py    ← ✅ 命令执行 + 审批 + 危险模式前置拒（289 行）
+│           └── fetch.py    ← ✅ GET 网页/接口，二进制拒收（249 行）
 ├── docs/
 │   ├── goal-and-design.md  ← 目标与实现方式
 │   ├── working-agreement.md← 协作约定（怎么写、怎么讲）
@@ -1113,6 +1114,59 @@ elapsed_ms=…)`（成功）、`append_error(error, …, step_count=…)`（失�
 - `--stats` 汇总照旧：`3 次运行 · 成功 1 / 失败 2`、`步数 2（平均 0.7）`、`失败的运行没有 token 数据，上面的合计是下限`。
 - `ruff` + `mypy` 20 文件全绿。
 
+### 3.24 大输出落盘：被砍掉的部分还能读回来（新增 `spill.py` 72 行）
+
+**问题**：工具结果进 prompt 前会被砍两次——工具自己按类型砍一次（`shell` 16000、`fetch`
+12000），registry 再砍一次（24000）——`context.fit()` 为了塞进预算，最后把早期工具结果压到
+**开头 300 字符**。前两次是"少给一点"，第三次是"几乎不给"：模型回头核对长输出里的细节时，
+只能重跑一遍命令，token 白花一次。
+
+**做法：不扔，写到工作区里，把路径标在结果最前面。**
+
+```46:64:agentlab/spill.py
+    def write(self, text: str, *, label: str = "output") -> str | None:
+        """写一份副本，返回相对工作区的路径；写不进去返回 `None`。"""
+        path = self.directory / self._name(text, label)
+        if path.exists():
+            # 名字就是内容哈希，在就说明这份内容已经写过，直接复用（不重写）。
+            return path.relative_to(self.root).as_posix()
+```
+
+三个决定：
+
+1. **放工作区内**（`<root>/.agentlab/spill/`），不放 `~/.agentlab/`：`read_file` 的沙箱本来
+   就能读到它，不用给沙箱开白名单——沙箱多一个例外，比多一个隐藏目录贵。`.agentlab` 同时
+   进了 `IGNORE_DIRS`（`list_files` / `grep` 不会淹在副本里），仓库 `.gitignore` 也加了一行。
+2. **文件名 = `<工具名>-<内容哈希前 8 位>.txt`**：同一份输出重复落盘只写一次（模型重读同一个
+   文件很常见），两次运行也不会互相覆盖。
+3. **提示语放最前面**（`_SPILL_NOTE`）：`context.fit()` 压缩时只留开头 300 字符，提示语放
+   尾巴上就一起被压没了，模型再也找不到那份副本。
+
+阈值 `DEFAULT_SPILL_CHARS = 2_000`：压缩后只留 300 字符，2000 以下的输出丢了也就一千多字符，
+不值得为它多开一个文件。
+
+落盘点只有一处，但有三处调用：`registry._fit`（`read_file` / `grep` 这类工具自己不限长的）、
+`shell`、`fetch`（它们在工具内部就先砍）。约定：工具已经砍过并落过盘（`result.truncated` 为
+真）时 `_fit` 不再落一次，否则会多出一份只差提示语的副本。`truncate_output` 用 `Protocol`
+（`SpillSink`）收落盘方，不直接 import `SpillStore`：`tools/base.py` 至今不 import 文件系统，
+这条没破。
+
+**验证**（真进程 + 真模型，`big.txt` 400 行 / 43,490 字符）：
+
+- 单元级：43,490 字符 → 砍到 24k 且首行是路径提示；`context.fit()` 压到 **318 字符**后路径
+  仍在；3000 字符（未截断）也落盘；短文不落盘；同内容两次落盘是同一路径。
+- 真跑 `read_file offset=1 limit=400`：`6 步 · in 40040 / out 2586 · 17412ms`，工作区出现
+  `.agentlab/spill/read_file-8a8975f9.txt`（45,928 字节，全文）；`shell` 那条 3000 字符的输出
+  也落了 `shell-9725bf7a.txt`。
+- 第二次 run 按提示语里的路径读 `offset=380 limit=21`（第 41,800 字符之后，正是被砍掉的那段）：
+  `2 步 · in 3916`，答出第 399 行——没有再读一遍 43k 的原文。
+- `list_files .` 只列 `big.txt`，不列 `.agentlab`。
+- `ruff` + `mypy` 21 文件全绿。
+
+没做：**副本不自动清理**。文件名是内容哈希，同一份内容第二次落盘不重写，目录不会重复增长；确实要清就删
+`.agentlab/`（跟 `~/.agentlab/sessions/` 一样靠人管）。等真出现"工作区里一堆副本"的抱怨
+再加按天清理，现在加只是多一条没人用的路径。
+
 ## 4. 里程碑
 
 | 里程碑 | 内容 | 状态 |
@@ -1122,7 +1176,7 @@ elapsed_ms=…)`（成功）、`append_error(error, …, step_count=…)`（失�
 | M3 | `loop.py` 主循环 | ✅ 完成：`Agent.run()` 调模型 → 执行工具 → 回填 → 再调 |
 | M4 | CLI 客户端、会话、上下文、事件流 | ✅ `cli.py`（3.15）+ `events.py`（见变更记录）；审批随 `shell` 一起做（3.14） |
 | M5 | 泛化：`shell` + `fetch`（+ 多根授权工作区，已放弃） | ✅ `shell` + 审批（3.16）、`fetch`（3.17）；`--allow` 实现后整体回滚。目标是「不只写代码」，见 goal-and-design 1.1 |
-| M6 | 会话落盘与 `--resume`、可观测性 | 🟨 落盘层 ✅（3.18）、CLI 接线 ✅（3.19）、运行账本 ✅（3.20 数据层 + 3.21 CLI 接线 + 3.22 命名 review）；测试不写自动化——使用者明确用 `agentlab` 手测（3.21 定调） |
+| M6 | 会话落盘与 `--resume`、可观测性 | 🟨 落盘层 ✅（3.18）、CLI 接线 ✅（3.19）、运行账本 ✅（3.20 数据层 + 3.21 CLI 接线 + 3.22 命名 review）、大输出落盘 ✅（3.24）；测试不写自动化——使用者明确用 `agentlab` 手测（3.21 定调） |
 
 ---
 
@@ -1225,6 +1279,7 @@ M2 进展：`tools/base.py` ✅（3.6）→ `registry.py` ✅（3.11）→ `buil
 | 2026-12-01 | **`cli.py` 接线账本（616→720 行）**：`_run` 里建 `RunLedger`，成功走 `append_result`、失败在 `StepLimitError` / `AuthError` / `LLMError` / 兜底四支各记一条（中断不记；3.23 起四支汇到同一个记账块），`OSError` 只提示；新增 `--stats`（在开会话之前处理，与任务 / `--resume` / `--session` / `--list-sessions` 互斥）；`_print_stats` 空账本说"还是空的"、有失败时标"合计是下限"。验证：真实任务落一行且与终端账逐字段一致、`--max-steps 1` 落 `ok:false`、`/proc/nope` 写失败不影响回答（exit 0）、参数互斥 exit 2；ruff + mypy 20 文件全绿 |
 | 2026-12-01 | **按 review 改命名（ledger 284→339、cli 720→734、openai_compat 357→375）**：① 不按会话拆账本文件，`session_id` 作为一列 + `records_of_session` + `--stats --session`；② `ok`→`success`；③ 转换函数改模块级 `_源_to_目标`（`_agent_result_to_record` / `_error_to_record` / `_record_to_json_line` / `_json_line_to_record` / `_records_to_summary`），删掉 `RunRecord.from_*`，cli 改调 `append_result` / `append_error`；④ `wire` 与重复词全部改掉（`messages_to_openai` / `tools_to_openai` / `openai_to_completion` / `_openai_to_usage`）；⑤ 缩写变量与 JSON 字段名写全；⑥ `records()` / `summary()` 拆出 `*_of_session`。规则写入 `working-agreement` 第 10 节。验证：真实运行落一行、`--stats` 与会话过滤、失败记录、旧格式行提示、互斥 exit 2、`/proc/nope` 写失败不影响回答；ruff + mypy 20 文件全绿 |
 | 2026-12-01 | **记账收敛到一处，删掉 `cli._note_failure`（cli 734→716 行）**：失败分支不再 return，只把 `error` / `step_count` 交给 try 之后唯一的记账块（`result` 有值走 `append_result`，否则走 `append_error`），`try/except OSError` 从两处并成一处；`store.save` / `_render` 挪到记账之后。验证：成功 / `--max-steps 1` / `bad-key` 三条路径落账字段逐项正确、Ctrl-C 账本行数不变、失败路径 `/proc/nope` 落盘失败只提示 exit 0；ruff + mypy 20 文件全绿 |
+| 2026-12-01 | **大输出落盘（新增 `spill.py` 72 行；base +54、registry +13、shell +19、fetch +5、cli +4）**：>2000 字符的工具结果先写副本到 `<工作区>/.agentlab/spill/<工具>-<哈希>.txt`，提示语放在结果最前面（压缩到 300 字符后路径仍在）；`shell` / `fetch` / `registry._fit` 三处调用，`truncated` 为真时不重复落盘；落盘方用 `SpillSink` Protocol 接住，`tools/base.py` 仍不 import 文件系统；`.agentlab` 进 `IGNORE_DIRS` 与 `.gitignore`。验证：43k 输出真跑落盘 45,928 字节、第二次 run 按路径读回被砍段落（2 步 3916 token）、`list_files` 不列副本；ruff + mypy 21 文件全绿 |
 
 ### 2026-11-18 的两条调整
 

@@ -26,7 +26,7 @@ import signal
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 
-from agentlab.tools.base import Tool, ToolError, ToolResult, truncate_output
+from agentlab.tools.base import SpillSink, Tool, ToolError, ToolResult, truncate_output
 from agentlab.tools.workspace import Workspace
 
 log = logging.getLogger("agentlab.tools")
@@ -116,9 +116,15 @@ class Shell(Tool):
     1 小时只用来兜住"工具实现自己卡死"；命令能跑多久由 `timeout_s` 参数管。
     """
 
-    def __init__(self, workspace: Workspace, approve: Approver | None = None) -> None:
+    def __init__(
+        self,
+        workspace: Workspace,
+        approve: Approver | None = None,
+        spill: SpillSink | None = None,
+    ) -> None:
         self._workspace = workspace
         self._approve = approve
+        self._spill = spill
 
     async def run(self, args: Mapping[str, object]) -> ToolResult:
         command = _get_command_arg(args)
@@ -177,7 +183,7 @@ class Shell(Tool):
         code = sub_process.returncode if sub_process.returncode is not None else -1
         stdout = out.decode("utf-8", errors="replace")
         stderr = err.decode("utf-8", errors="replace")
-        return _result(code, stdout, stderr)
+        return _result(code, stdout, stderr, self._spill, self.name)
 
 
 def _dangerous(command: str) -> str | None:
@@ -204,7 +210,13 @@ async def _terminate(sub_process: asyncio.subprocess.Process) -> None:
     await sub_process.wait()
 
 
-def _result(code: int, stdout: str, stderr: str) -> ToolResult:
+def _result(
+    code: int,
+    stdout: str,
+    stderr: str,
+    spill: SpillSink | None,
+    label: str,
+) -> ToolResult:
     """把退出码与两路输出拼成一段给模型看的文本。"""
     if code < 0:
         head = f"exit_code={code}（被信号 {-code} 终止）"
@@ -222,7 +234,9 @@ def _result(code: int, stdout: str, stderr: str) -> ToolResult:
         body = "（无输出）"
 
     # head_ratio 给 0.3：命令报错的结论通常在最后几行，多留尾巴。
-    text, truncated = truncate_output(body, MAX_OUTPUT_CHARS, head_ratio=0.3)
+    text, truncated = truncate_output(
+        body, MAX_OUTPUT_CHARS, head_ratio=0.3, spill=spill, label=label
+    )
     content = f"{head}\n{text}"
     if truncated:
         content += f"\n[输出已截断：中间省略，原文 {len(body)} 字符]"
@@ -252,13 +266,18 @@ def _get_timeout_arg(args: Mapping[str, object]) -> float:
     return value
 
 
-def make_shell_tool(root: str | Path = ".", approve: Approver | None = None) -> Shell:
+def make_shell_tool(
+    root: str | Path = ".",
+    approve: Approver | None = None,
+    spill: SpillSink | None = None,
+) -> Shell:
     """建一个绑定工作区根与审批回调的 shell 工具。
 
     调用方不传 approve 时工具仍然可用，但每条命令都会被拒绝——这是有意的默认值：
-    库不该在"没人看着"的时候静默执行任意命令。
+    库不该在"没人看着"的时候静默执行任意命令。传 `spill` 才会把超长输出留一份副本
+    （见 `tools/base.py` 的 `truncate_output`），不传就还是砍完即弃。
     """
-    return Shell(Workspace(root), approve)
+    return Shell(Workspace(root), approve, spill)
 
 
 __all__ = [

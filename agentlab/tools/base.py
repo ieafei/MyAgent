@@ -26,6 +26,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Protocol
 
 from agentlab.types import ToolDefinition, ToolResultBlock
 
@@ -146,7 +147,39 @@ class Tool(ABC):
 DEFAULT_MAX_CHARS = 24_000
 """单个工具结果的字符上限。约 6k token，给历史留出余量。"""
 
+DEFAULT_SPILL_CHARS = 2_000
+"""超过这么多字符的结果，才值得在落盘前留一份副本。
+
+`context.fit()` 压缩时只留开头 300 字符，所以 2000 以下的输出即使被压，丢的也就一千多
+字符，模型重看一遍犯不着多开一个文件。这个数字是"丢掉会疼"的起点，不是精确阈值。
+"""
+
 _MARKER = "\n… [中间省略 {omitted} 字符] …\n"
+
+_SPILL_MARK = "[本次输出 "
+"""副本提示语的固定开头，用来认"这段文本已经落过盘"。"""
+
+_SPILL_NOTE = "[本次输出 {chars} 字符，全文另存 {path}（需要时用 read_file 读取）]\n"
+"""提示语固定放在**最前面**：`context.fit()` 压缩时只留开头 300 字符，放尾巴上就没了，
+模型也就再也找不到那份副本。"""
+
+
+class SpillSink(Protocol):
+    """`truncate_output` 对落盘方的要求：给文本、给标签，还一个相对路径。
+
+    用 Protocol 而不是直接 import `SpillStore`：这个文件至今不 import 文件系统
+    （见文件开头两条取舍），它只把"要落盘"这件事委托出去，谁来写由调用方决定。
+    """
+
+    def write(self, text: str, *, label: str = "output") -> str | None: ...
+
+
+def _spill_note(text: str, spill: SpillSink | None, label: str) -> str:
+    """够长、还没落过盘，就写一份副本并返回提示语；否则返回空串。"""
+    if spill is None or len(text) <= DEFAULT_SPILL_CHARS or text.startswith(_SPILL_MARK):
+        return ""
+    path = spill.write(text, label=label)
+    return "" if path is None else _SPILL_NOTE.format(chars=len(text), path=path)
 
 
 def truncate_output(
@@ -154,6 +187,8 @@ def truncate_output(
     limit: int = DEFAULT_MAX_CHARS,
     *,
     head_ratio: float = 0.5,
+    spill: SpillSink | None = None,
+    label: str = "output",
 ) -> tuple[str, bool]:
     """超长输出砍中间，返回 (文本, 是否截断)。
 
@@ -167,13 +202,18 @@ def truncate_output(
     半行会让它以为结构就到这（`def foo(x):` 后面跟着 `    ret`），
     据此去改文件必然匹配不上。
 
+    传了 `spill` 就多一步：超 `DEFAULT_SPILL_CHARS` 的原文先写一份副本，并在最前面
+    标出路径（见 `_SPILL_NOTE`）。这样后面 `context.fit()` 把它压到 300 字符时，
+    模型至少还知道"全文在哪"，能自己读回来，而不是重跑一遍命令。
+
     这只是**兜底**：真正的解法是工具自带分页（read_file 的 offset/limit），
     让长输出一开始就不该整段塞进来，截断只是最后一道闸。
     """
     if not 0.0 < head_ratio < 1.0:
         raise ValueError(f"head_ratio 必须在 (0, 1) 之间，收到 {head_ratio!r}")
+    note = _spill_note(text, spill, label)
     if limit <= 0 or len(text) <= limit:
-        return text, False
+        return note + text, False
 
     head = int(limit * head_ratio)
     tail = limit - head
@@ -188,11 +228,13 @@ def truncate_output(
     omitted = tail_cut - head_cut
     marker = _MARKER.format(omitted=omitted)
     # 返回长度 ≈ limit + 标记长度：标记不占正文预算。
-    return text[:head_cut] + marker + text[tail_cut:], True
+    return note + text[:head_cut] + marker + text[tail_cut:], True
 
 
 __all__ = [
     "DEFAULT_MAX_CHARS",
+    "DEFAULT_SPILL_CHARS",
+    "SpillSink",
     "Tool",
     "ToolError",
     "ToolResult",

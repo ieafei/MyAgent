@@ -24,7 +24,7 @@ from collections.abc import Mapping
 
 import httpx
 
-from agentlab.tools.base import Tool, ToolError, ToolResult, truncate_output
+from agentlab.tools.base import SpillSink, Tool, ToolError, ToolResult, truncate_output
 
 DEFAULT_TIMEOUT_S = 15.0
 """这次请求最多等多久（含连接）。网页 15 秒没开始回，多半是该换个源，而不是继续等。
@@ -87,6 +87,10 @@ class Fetch(Tool):
         "required": ["url"],
     }
 
+    def __init__(self, spill: SpillSink | None = None) -> None:
+        # fetch 本身不写工作区；落盘只是让被砍掉的正文还能读回来（见 tools/base.py）。
+        self._spill = spill
+
     async def run(self, args: Mapping[str, object]) -> ToolResult:
         url = _get_url_arg(args)
         try:
@@ -129,7 +133,9 @@ class Fetch(Tool):
             )
 
         # 网页的结论通常在开头（标题、摘要），头多留一点比尾巴值钱。
-        fitted, truncated = truncate_output(text, MAX_OUTPUT_CHARS, head_ratio=0.6)
+        fitted, truncated = truncate_output(
+            text, MAX_OUTPUT_CHARS, head_ratio=0.6, spill=self._spill, label=self.name
+        )
         content = f"{head}\n----\n{fitted}"
         if truncated:
             content += (
@@ -225,13 +231,13 @@ def _get_url_arg(args: Mapping[str, object]) -> str:
     return url
 
 
-def make_fetch_tool() -> Fetch:
+def make_fetch_tool(spill: SpillSink | None = None) -> Fetch:
     """建一个 fetch 工具。
 
-    不收工作区、不收审批回调：它既不碰文件系统也没有副作用，构造参数为空的本身就是
-    "这个工具没有特权"的说明。
+    不收工作区、不收审批回调：它只发请求，构造参数里没有 root 就是"这个工具不越权"的
+    说明。`spill` 只决定超长正文要不要在工作区留一份副本，不改变它读什么。
     """
-    return Fetch()
+    return Fetch(spill)
 
 
 __all__ = [

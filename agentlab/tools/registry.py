@@ -35,6 +35,7 @@ from jsonschema.exceptions import SchemaError
 
 from agentlab.tools.base import (
     DEFAULT_MAX_CHARS,
+    SpillSink,
     Tool,
     ToolError,
     ToolResult,
@@ -72,8 +73,15 @@ class ToolRegistry:
     在注册时（服务启动时）就该炸，而不是等模型点名调到它才发现。
     """
 
-    def __init__(self, *, max_chars: int = DEFAULT_MAX_CHARS) -> None:
+    def __init__(
+        self,
+        *,
+        max_chars: int = DEFAULT_MAX_CHARS,
+        spill: SpillSink | None = None,
+    ) -> None:
         self._max_chars = max_chars
+        # 落了盘才知道往哪儿写。不给也能跑，只是超长结果砍掉就真没了。
+        self._spill = spill
         self._tools: dict[str, Tool] = {}
         # 校验器跟着工具一起建：Schema 只在注册时编译一次，调用时不再重复解析。
         self._validators: dict[str, Draft202012Validator] = {}
@@ -172,7 +180,7 @@ class ToolRegistry:
             )
 
         # 6) 截断：仍是正常结果，只是可能不完整；truncated 供 UI 标一句。
-        return _fit(result, self._max_chars)
+        return _fit(result, self._max_chars, self._spill, name)
 
     def _validate(self, name: str, args: Mapping[str, object]) -> str | None:
         """返回第一处错误的说明，全通过则返回 None。
@@ -208,14 +216,27 @@ def _parse_arguments(raw: str) -> tuple[dict[str, object], str | None]:
     return value, None
 
 
-def _fit(result: ToolResult, max_chars: int) -> ToolResult:
+def _fit(
+    result: ToolResult,
+    max_chars: int,
+    spill: SpillSink | None,
+    name: str,
+) -> ToolResult:
     """超长结果砍中间，并附一句"下一步怎么做"。
 
     正文额度先扣掉提示语预算：max_chars 管的是整块回填文本，
     否则"截断到 24000"实际回填 24300，预算就成了摆设。
+
+    `result.truncated` 已经为真时不再落盘：工具自己（`shell` / `fetch`）在砍的时候
+    就带着自己的额度落过一次，这里再落只会多出一份内容相近、只差提示语的副本。
     """
     reserve = min(_HINT_RESERVE, max_chars // 2)
-    text, truncated = truncate_output(result.content, max(1, max_chars - reserve))
+    text, truncated = truncate_output(
+        result.content,
+        max(1, max_chars - reserve),
+        spill=None if result.truncated else spill,
+        label=name,
+    )
     if not truncated:
         return result
     hint = _TRUNCATED_HINT.format(total=len(result.content), kept=len(text))
