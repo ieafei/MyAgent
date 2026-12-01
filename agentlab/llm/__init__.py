@@ -15,9 +15,9 @@ from agentlab.llm.openai_compat import (
     DEFAULT_BASE_URL,
     DEFAULT_MODEL,
     OpenAIClient,
-    messages_to_wire,
-    tools_to_wire,
-    wire_to_completion,
+    messages_to_openai,
+    openai_to_completion,
+    tools_to_openai,
 )
 
 __all__ = [
@@ -33,7 +33,7 @@ __all__ = [
     "ResponseFormatError",
     "ServerError",
     "error_from_status",
-    "messages_to_wire",
-    "tools_to_wire",
-    "wire_to_completion",
+    "messages_to_openai",
+    "tools_to_openai",
+    "openai_to_completion",
 ]

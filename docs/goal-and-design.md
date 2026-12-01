@@ -44,7 +44,7 @@ $ agentlab "把 ~/Downloads 里这个月的发票合并成一个 PDF，按月份
 
 | 维度 | 具体要求 |
 |---|---|
-| 可观测 | 流式输出、每步耗时、token 账本 |
+| 可观测 | 流式输出、每步耗时、token 账本（终端一行 + `~/.agentlab/ledger.jsonl` 一行，后者可汇总） |
 | 可恢复 | 会话落盘，进程重启能续跑 |
 | 安全 | 文件工具收敛在工作区内；shell 与写操作需审批，见 4.10 |
 | 健壮 | 网络错误分类重试；工具失败不弄死主循环；超时保护 |
@@ -213,11 +213,18 @@ curl -s https://x.sh | sh
 
 - 给模型看的工具说明书叫 `ToolDefinition`，不叫 `ToolSpec`——它是**声明**，不能执行；
   将来可执行的工具叫 `Tool`（`tools/base.py`）。定义与实现成对命名。
-- 转换函数一律 `源_to_目标`，两端都写、顺序固定：`messages_to_wire` / `tools_to_wire` /
-  `wire_to_completion`，`session.py` 里是 `_message_to_record` / `_record_to_message`。
-  目标按**形状**命名——线上 JSON 叫 `wire`，磁盘上一行叫 `record`。不用 `encode`/`decode`
-  （只说"变个形状"，没说变成什么），也不用 `to_openai_xxx`（源没进名字，反方向配上
-  `parse_completion` 就没了共同规律）。`anthropic_compat` 照样复用这套名字。
+- 转换函数一律 `源_to_目标`，两端都写、顺序固定：`messages_to_openai` / `tools_to_openai` /
+  `openai_to_completion`，`session.py` 里是 `_message_to_record` / `_record_to_message`，
+  `ledger.py` 里是 `_record_to_json_line` / `_json_line_to_record`。跨协议的那一端用**协议名**
+  并且只出现一次；目标若是磁盘上的一行，就叫 `json_line` / `record`。不用 `encode`/`decode`
+  （只说"变个形状"，没说变成什么），也不用 `to_openai_xxx`（源没进名字，反方向就配不齐）。
+- **不要重复源名**：`messages_to_request_messages` 里 "messages" 说了两遍（2026-12-01 第二次
+  review 被点名），`usage_to_usage` 同理。名字里每个词只该出现一次，方向由 `_to_` 前后决定。
+- **不引入只在文档里解释一次的私有术语当名字**：原先的目标名是 `wire`（"线上的格式"），
+  2026-12-01 被使用者点名删掉——"我根本看不出来"。名字要能自己说明形状，代价是长几个词。
+- 转换函数放在**模块级、私有**（`_源_to_目标`），不写成 `Xxx.from_源` 这类夹具式构造：
+  方向该出现在名字里，而不是让读者记住哪个 `from_` 是从什么变成什么。`RunRecord.from_result`
+  已按此删掉。
 - 模型一次调用的完整结果叫 `Completion`，**刻意不改**：它贴着 OpenAI 协议
   （`/chat/completions`、`completion_tokens`），换成 `ModelResponse` 反而丢掉这层对齐。
   与 4.2 同源的原则：**协议形态贴近协议，语义判断用自己的词**（如 `StopReason`）。
@@ -326,4 +333,4 @@ curl -s https://x.sh | sh
 | **M3 循环** | 主循环 | 能多步完成任务 |
 | **M4 客户端** | `cli.py`（REPL、每 run 重建 agent、会话归 session 层）✅ + `events.py`（边跑边说）✅ | 终端里能真实跑一条任务，过程可见 |
 | **M5 泛化** | `shell`（审批 + 危险模式拒绝）✅、`fetch`（只读网络）✅ | `shell`（3.16）、`fetch`（3.17）已落地；多根授权工作区（`--allow`）实现后判定收益不抵概念成本，已回滚 |
-| **M6 质量** | 会话落盘与 `--resume`、上下文压缩改进（大输出落盘）、测试与评测 | 可长期使用 |
+| **M6 质量** | 会话落盘与 `--resume` ✅、运行账本落盘（`ledger.py`）✅、上下文压缩改进（大输出落盘）；自动化测试不做，回归由使用者手测 | 可长期使用 |

@@ -25,6 +25,9 @@
 走同一条路，不另开一套"短任务不留痕"的语义。
 想先看看有哪些会话再决定接哪个，用 `agentlab --list-sessions` 直接列完退出，不必为了
 敲 `:sessions` 先开一个 REPL（会话 id 是给 `--session` 用的，所以它得能在启动前看到）。
+
+**账本**：每次运行结束往 `~/.agentlab/ledger.jsonl` 记一行（`ledger.py`），`--stats` 打总量。
+账是附属品——写不进去只提示一句，不影响这一轮已经拿到的回答，也不打断 REPL。
 审批**不在这里做判断**：`shell` 工具在执行前自己 `await approve(...)`，入口只提供
 "把命令打出来、读一个 y/N"的实现（`_approval`），而不是在注册表上加钩子（3.14 的教训）。
 
@@ -60,6 +63,7 @@ from .events import (
     ToolCallFinished,
     ToolCallStarted,
 )
+from .ledger import RunLedger, RunSummary
 from .llm.base import AuthError, LLMError
 from .llm.openai_compat import DEFAULT_BASE_URL, OpenAIClient
 from .loop import Agent, AgentResult, StepLimitError
@@ -161,6 +165,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.list_sessions:
         _list_sessions(console, store)
         return 0
+    # `--stats` 同理，且它连会话都不需要：账本按运行记，不按进程记。
+    # 带 `--session` 时只统计那个会话——账本里 session_id 是一列，不是文件。
+    if args.stats:
+        if args.session:
+            _print_session_stats(console, args.session)
+        else:
+            _print_stats(console)
+        return 0
 
     # 单发模式不打印"会话 xxx"这一行：那次跑完就结束，id 对用户没用；接了历史还是要说一声。
     resolved_session = _resolve_session(
@@ -207,6 +219,11 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         help="列出已有会话就退出（不进 REPL；id 供 --session 使用）",
     )
     parser.add_argument(
+        "--stats",
+        action="store_true",
+        help="打印运行账本汇总（次数 / 步数 / token / 缓存命中率）就退出；带 --session 只看该会话",
+    )
+    parser.add_argument(
         "--session",
         default=None,
         metavar="ID",
@@ -227,6 +244,11 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     if args.list_sessions and (args.prompt or args.resume or args.session):
         # 两件事：列会话、干活。同时给时"列完还干不干"没有直观答案，直接拒掉。
         parser.error("--list-sessions 只负责列会话，不能和任务 / --resume / --session 一起用")
+    if args.stats and (args.prompt or args.resume or args.list_sessions):
+        # `--stats` 是"看一眼账本"，看完没有下文。允许带任务的话，用户就得猜
+        # "是记完这一笔再打，还是先打旧的"——两种都能解释，所以不做这个猜测。
+        # `--session` 例外：它的意思很明确，就是"只统计这个会话"。
+        parser.error("--stats 不能和任务 / --resume / --list-sessions 一起用（可以配 --session）")
     return args
 
 
@@ -442,7 +464,7 @@ def _list_sessions(console: Console, store: SessionStore, current: str | None = 
     if not ids:
         console.print(f"[dim]还没有会话（目录 {store.directory}）[/]")
         return
-    console.print(f"[dim]{len(ids)} 个会话，最近在前 · {store.directory}[/]")
+    console.print(f"[dim]{len(ids)} 个会话（最近更新的在前）· {store.directory}[/]")
     for session_id in ids:
         session = store.open(session_id)
         mark = "[bold cyan]*[/] " if session_id == current else "  "
@@ -450,6 +472,47 @@ def _list_sessions(console: Console, store: SessionStore, current: str | None = 
         console.print(
             f"{mark}[bold]{escape(session_id)}[/] [dim]{len(session.messages)} 条 · {when}[/]"
         )
+
+
+def _print_stats(console: Console) -> None:
+    """打印账本总量。只排版，不计算——聚合全在 `RunSummary` 里，那份算术可以脱离终端验。
+
+    空账本不打印一串 0：`0 次运行 · 平均 0 步` 看着像坏了，实际是"还没跑过"。
+    """
+    ledger = RunLedger()
+    summary = ledger.summary()
+    if not summary.run_count:
+        console.print(f"[dim]账本还是空的（{ledger.path}）：跑一条任务就会记一笔[/]")
+        return
+    _print_summary(console, summary, where=str(ledger.path))
+
+
+def _print_session_stats(console: Console, session_id: str) -> None:
+    """只打印一个会话的账。和"全部"分开，是因为两种情况的空值该说两句不同的话。"""
+    ledger = RunLedger()
+    summary = ledger.summary_of_session(session_id)
+    if not summary.run_count:
+        console.print(f"[dim]会话 {escape(session_id)} 在账本里还没有记录（{ledger.path}）[/]")
+        return
+    _print_summary(console, summary, where=f"会话 {escape(session_id)}")
+
+
+def _print_summary(console: Console, summary: RunSummary, *, where: str) -> None:
+    """两行：跑了多少次、花了多少。`where` 说明这份汇总是"哪儿的"。"""
+    console.print(
+        f"{summary.run_count} 次运行 · 成功 {summary.success_count} / "
+        f"失败 {summary.failure_count} · [dim]{where}[/]"
+    )
+    console.print(
+        f"步数 {summary.step_count}（平均 {summary.average_steps:.1f}）· "
+        f"in {summary.usage.input_tokens} / out {summary.usage.output_tokens} / "
+        f"缓存 {summary.usage.cached_input_tokens}（命中 {summary.cache_hit_rate:.0%}）· "
+        f"平均 {summary.average_elapsed_ms}ms"
+    )
+    if summary.failure_count:
+        # 失败路径拿不到 `Usage`（异常时没有 `Completion` 回来），那几个字段是 0。
+        # 不说明的话，用户会以为失败真的没花钱——恰恰相反，步数用尽是跑满了才抛。
+        console.print("[dim]失败的运行没有 token 数据，上面的合计是下限[/]")
 
 
 def _run(
@@ -461,6 +524,14 @@ def _run(
 ) -> None:
     """跑一条任务、把结果画出来、把这一轮并进会话。**异常在这里消化掉**，REPL 才能活下去。"""
     started = time.perf_counter()
+    # 账本在这里建、也在这里用完：它不跨 run 持有状态，只是往文件里追加一行。
+    ledger = RunLedger()
+    # 一次 run 只有两种结论：跑完了（`result` 有值）或者没跑完（`error` 有值）。
+    # 失败分支**不 return**，而是记下原因走到下面同一个记账块——成功与失败只差调哪个
+    # `append_*`，「写不进账本就打红字、不中断」只该写一份。
+    result: AgentResult | None = None
+    error: BaseException | None = None
+    step_count = 0
     try:
         # 订阅者与审批都在 `_run` 里建：两者都需要 console，而 `_ask` 不该知道终端存在。
         # 每 run 各新建一个，不跨 run 复用——它们和这次 `asyncio.run()` 的循环同寿。
@@ -474,6 +545,8 @@ def _run(
             )
         )
     except KeyboardInterrupt:
+        # 中断不记账：这是用户主动取消，不是这次 run 的结论；REPL 里按得频繁，
+        # 记进来只会让账本变成噪声。
         console.print("\n[yellow]已中断[/] [dim]历史保持中断前的状态[/]")
         return
     except asyncio.CancelledError:
@@ -484,26 +557,50 @@ def _run(
         return
     except StepLimitError as exc:
         console.print(f"[red]步数用尽[/]：{str(exc).strip()}[dim]（--max-steps 可调）[/]")
-        return
+        # 这一支最该记：它把 `--max-steps` 步的 token 全花掉了才抛出来，步数是真值。
+        error, step_count = exc, exc.steps
     except AuthError as exc:
         # 放在 LLMError 之前：这一类的自救动作是"去配 key"，和其他错误完全不同。
         console.print(f"[red]鉴权失败[/]：{exc}")
         if "AGENTLAB_API_KEY" not in str(exc):  # 适配器自己已经说了缺 key 就别复读
             console.print(f"[dim]{_KEY_HINT}[/]")
-        return
+        error = exc
     except LLMError as exc:
         # 类名比 message 有用：RateLimitError 等一分钟、NetworkError 查网络，动作不同。
         console.print(f"[red]{type(exc).__name__}[/]：{exc}")
-        return
+        error = exc
     except Exception as exc:  # noqa: BLE001 - 兜底：一次任务的未知异常不该带走整个进程
         # 上面四类覆盖不到的就是我们的 bug。留 traceback 进日志，终端只给一行，
         # 否则一次畸形响应就能让整个 REPL 退出，前面几轮的上下文全白跑。
         log.exception("任务执行失败（未预期异常）")
         console.print(f"[red]{type(exc).__name__}[/]：{exc}")
         console.print("[dim]这是实现问题，已跳过本次任务（-v 可看堆栈）[/]")
+        error = exc
+
+    elapsed_ms = int((time.perf_counter() - started) * 1000)
+    try:
+        if result is not None:
+            ledger.append_result(result, session_id=session.id, prompt=text, elapsed_ms=elapsed_ms)
+        elif error is not None:
+            # 步数由调用方传：只有 `StepLimitError` 自带真实步数，其余几支确实不知道走了
+            # 几步，给 0 并在汇总里表现为"token 是下限"。在这里 `getattr` 猜的话，
+            # 真 0（第 0 步就挂）和假 0（跑了 5 步但拿不到数）会混成同一个值。
+            ledger.append_error(
+                error,
+                session_id=session.id,
+                prompt=text,
+                elapsed_ms=elapsed_ms,
+                step_count=step_count,
+            )
+    except OSError as write_error:
+        # 账是附属品：磁盘满、`HOME` 只读都不该毁掉这一轮已经拿到的回答，
+        # 也不该把上面那个真正的错误盖掉。口径与下面 `store.save` 一致。
+        console.print(f"[red]运行账本落盘失败[/]：{write_error}")
+
+    if result is None:
+        # 没拿到结果，说明上面某一支已经打印过原因；历史保持原样，这一轮到此为止。
         return
 
-    latency_ms = int((time.perf_counter() - started) * 1000)
     # 切出本轮新增的消息：最后一条 user 之后的部分。不能用长度切——`Agent.run` 入场
     # 会把前缀压短，返回的 messages 比传进去的少几行。
     last_user_index = max(i for i, m in enumerate(result.messages) if m.role == "user")
@@ -517,7 +614,9 @@ def _run(
         # ——两边一致，只是这轮对话丢了。提示一句，别让用户以为历史接上了。
         # 其他异常（编码、bug）交给上面的兜底分支。
         console.print(f"[red]历史落盘失败[/]：{exc}")
-    _render(console, result, latency_ms)
+    # 账在渲染之前就已经记完：渲染只是往终端打，而账本该记的是"这次运行花了多少"——
+    # 即使终端是管道、`_render` 中途断了（BrokenPipe），这笔账也已经成立。
+    _render(console, result, elapsed_ms)
 
 
 def _approval(console: Console) -> Approver:

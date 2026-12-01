@@ -3,7 +3,7 @@
 > 记录"怎么跟我一起写这个项目"，不是技术设计。
 > 技术上的取舍见 [goal-and-design.md](goal-and-design.md)，进度见 [progress.md](progress.md)。
 >
-> 最后更新：2026-11-20
+> 最后更新：2026-12-01
 
 ---
 
@@ -106,3 +106,24 @@
 | 这个文件我已经理解了 | 清空包袱，进入下一个文件 |
 | 一点一点扩充框架 | 继续按"一个文件一个功能"推进，不要跳步 |
 | 你怎么没有逐代码讲解 | 只讲了取舍不算讲完：按功能分块，把每段代码摆出来重讲 |
+
+---
+
+## 10. 命名约束（review 沉淀，2026-12-01 起）
+
+这几条被使用者点名过，写代码时直接照做，不要再问：
+
+1. **成功/失败叫 `success`，不叫 `ok`。** `ok` 是黑话缩写，`success` 一眼就是布尔。
+2. **格式转换函数一律写成模块级私有的 `_源_to_目标`**：`_message_to_record`、
+   `_record_to_json_line`、`_json_line_to_record`。**不要**写成 `Xxx.from_源`
+   （`RunRecord.from_result` 已被点名删掉）——方向该出现在名字里。
+3. **禁止缩写命名**（变量、参数、函数、字段都一样）：`run`、`line`、`fh`、`raw`、`res`
+   这类不许出现。`_run_to_line` 已被点名删掉——"`run` 是什么意思？`line` 又是什么意思？"
+   单位后缀（`_ms`）和行业通用词（`id`、`url`、`http`）不算缩写。
+4. **函数名要体现它真正在做什么**：`records()` 明明按 `session_id` 过滤，就必须叫
+   `records_of_session(session_id)`。"全部"和"某一个"分成两个有名字的方法，不要用
+   `session_id=None` 把两种语义塞进一个名字。
+5. **不引入只在文档里解释一次的私有术语当名字**：`wire`（"线上的格式"）已被点名删掉。
+6. **名字里的词不重复**：`messages_to_request_messages`（"messages" 两遍）、
+   `_response_usage_to_usage`（"usage" 两遍）都被点名过，改成 `messages_to_openai` /
+   `_openai_to_usage`。跨协议的那一端用协议名，并且只写一次；方向交给 `_to_` 前后的顺序。

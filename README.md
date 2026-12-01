@@ -89,6 +89,8 @@ agentlab                                    # 交互模式：历史落盘，下�
 agentlab --resume                           # 接着最近一个会话聊
 agentlab --session demo "重构 fs.py"          # 用指定 id 的会话（没有就用这个 id 新建）
 agentlab --list-sessions                    # 只列已有会话（id、条数、更新时间），列完退出
+agentlab --stats                            # 打印运行账本汇总（次数 / 步数 / token / 缓存命中率）
+agentlab --stats --session 20261201-212443  # 只看一个会话的账
 agentlab "把 README 前 3 行概括一下"          # 一次性模式：跑完退出
 agentlab -C ~/Downloads "整理这个月的发票"     # 换工作区根（不改你的 cwd）
 agentlab --max-steps 20 -v "重构 fs.py"       # 放宽步数 + 打开 [loop]/[think] 日志
