@@ -32,7 +32,7 @@ from collections.abc import Sequence
 
 import httpx
 
-from agentlab.encodable import strip_unencodable
+from agentlab.core.textutil import strip_unencodable
 from agentlab.llm.base import (
     AuthError,
     BadRequestError,
@@ -41,7 +41,8 @@ from agentlab.llm.base import (
     ResponseFormatError,
     error_from_status,
 )
-from agentlab.types import (
+from agentlab.core.textutil import flatten_and_clip
+from agentlab.core.types import (
     Completion,
     Message,
     StopReason,
@@ -53,6 +54,9 @@ from agentlab.types import (
 
 DEFAULT_BASE_URL = "https://api.deepseek.com"
 DEFAULT_MODEL = "deepseek-chat"
+
+_PREVIEW_LIMIT = 300
+"""格式错误提示里响应正文的截断长度。整页 HTML / 巨型 JSON 不该进终端。"""
 
 # OpenAI 的 finish_reason → 我们的 StopReason。
 # 查不到的（新加的、厂商自己编的）走兜底，不抛异常：多一个取值不该让整轮失败。
@@ -78,14 +82,14 @@ def messages_to_openai(messages: Sequence[Message]) -> list[dict[str, object]]:
     - assistant：content 可以为 None（只有工具调用时），另外挂 tool_calls
     - tool：**一个结果一条消息**，靠 tool_call_id 与请求配对
     """
-    out: list[dict[str, object]] = []
+    openai_messages: list[dict[str, object]] = []
 
     for msg in messages:
         if msg.role == "tool":
             # 一条 tool 消息里理论上只有一个结果块；写成循环是为了让手工构造
             # 的多块消息也能正确展开，而不是悄悄丢掉后面几块。
             for block in msg.tool_results():
-                out.append(
+                openai_messages.append(
                     {
                         "role": "tool",
                         "tool_call_id": block.tool_call_id,
@@ -122,12 +126,12 @@ def messages_to_openai(messages: Sequence[Message]) -> list[dict[str, object]]:
                     }
                     for call in calls
                 ]
-            out.append(item)
+            openai_messages.append(item)
             continue
 
-        out.append({"role": msg.role, "content": strip_unencodable(msg.text())})
+        openai_messages.append({"role": msg.role, "content": strip_unencodable(msg.text())})
 
-    return out
+    return openai_messages
 
 
 def tools_to_openai(definitions: Sequence[ToolDefinition]) -> list[dict[str, object]]:
@@ -186,15 +190,17 @@ def openai_to_completion(data: dict[str, object], model: str) -> Completion:
     choices = data.get("choices")
     if not isinstance(choices, list) or not choices:
         dump = json.dumps(data, ensure_ascii=False)
-        raise ResponseFormatError(f"响应里没有 choices：{_preview(dump)}")
+        raise ResponseFormatError(f"响应里没有 choices：{flatten_and_clip(dump, _PREVIEW_LIMIT)}")
     choice = choices[0]
     if not isinstance(choice, dict):
-        raise ResponseFormatError(f"choices[0] 不是对象：{_preview(str(choice))}")
+        raise ResponseFormatError(
+            f"choices[0] 不是对象：{flatten_and_clip(str(choice), _PREVIEW_LIMIT)}"
+        )
 
     message_value = choice.get("message")
     if not isinstance(message_value, dict):
         raise ResponseFormatError(
-            f"choices[0].message 缺失或不是对象：{_preview(str(message_value))}"
+            f"choices[0].message 缺失或不是对象：{flatten_and_clip(str(message_value), _PREVIEW_LIMIT)}"
         )
 
     blocks: list[TextBlock | ToolCallBlock] = []
@@ -250,12 +256,6 @@ def openai_to_completion(data: dict[str, object], model: str) -> Completion:
         model=str(data.get("model") or model),
         reasoning=reasoning,
     )
-
-
-def _preview(text: str, limit: int = 300) -> str:
-    """压成一行并截断，避免把整页 HTML / 巨型 JSON 打进终端。"""
-    flat = " ".join(text.split())
-    return flat if len(flat) <= limit else flat[:limit] + "…"
 
 
 # ---------------------------------------------------------------------------
@@ -351,9 +351,13 @@ class OpenAIClient(LLMClient):
         try:
             data = response.json()
         except ValueError as exc:
-            raise ResponseFormatError(f"响应不是合法 JSON：{_preview(response.text)}") from exc
+            raise ResponseFormatError(
+                f"响应不是合法 JSON：{flatten_and_clip(response.text, _PREVIEW_LIMIT)}"
+            ) from exc
         if not isinstance(data, dict):
-            raise ResponseFormatError(f"响应顶层不是对象：{_preview(response.text)}")
+            raise ResponseFormatError(
+                f"响应顶层不是对象：{flatten_and_clip(response.text, _PREVIEW_LIMIT)}"
+            )
 
         return openai_to_completion(data, self._model)
 

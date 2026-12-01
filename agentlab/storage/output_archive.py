@@ -10,7 +10,7 @@ registry 再按 `max_chars` 砍一次（24000），最后 `context.fit()` 为了
 
 三个设计点：
 
-1. **放在工作区内**（`<root>/.agentlab/spill/`），不是 `~/.agentlab/`：`read_file` 的沙箱
+1. **放在工作区内**（`<root>/.agentlab/output_archive/`），不是 `~/.agentlab/`：`read_file` 的沙箱
    只管工作区，放外面就得给它开白名单——沙箱规则多一个例外，比多一个隐藏目录贵得多。
 2. **文件名是内容哈希**：`write()` 是幂等的——同一份输出第二次落盘不重写（模型把同一个
    文件再读一遍就会这样），两次运行也不会互相覆盖。名字里的工具名只是给人看的。
@@ -27,19 +27,19 @@ import logging
 import re
 from pathlib import Path
 
-log = logging.getLogger("agentlab.spill")
+log = logging.getLogger(__name__)
 
-SPILL_DIRNAME = Path(".agentlab") / "spill"
+OUTPUT_ARCHIVE_DIRNAME = Path(".agentlab") / "output_archive"
 """工作区内的落盘目录。带点前缀，一眼能看出是机器生成物。"""
 
 _UNSAFE = re.compile(r"[^A-Za-z0-9_.-]+")
 """文件名里只留这些：工具名本来都是 ASCII，正则只是不信任传入值。"""
 
 
-class SpillStore:
+class OutputArchive:
     """把一段文本写到工作区里，返回它的相对路径。"""
 
-    def __init__(self, root: str | Path, *, directory: Path = SPILL_DIRNAME) -> None:
+    def __init__(self, root: str | Path, *, directory: Path = OUTPUT_ARCHIVE_DIRNAME) -> None:
         self.root = Path(root).expanduser().resolve()
         self.directory = self.root / directory
 
@@ -59,7 +59,7 @@ class SpillStore:
             self.directory.mkdir(parents=True, exist_ok=True)
             path.write_text(text, encoding="utf-8")
         except OSError as error:
-            log.warning("[spill] 副本写入失败（%s）：%s", path, error)
+            log.warning("[output_archive] 副本写入失败（%s）：%s", path, error)
             return None
         return path.relative_to(self.root).as_posix()
 
@@ -70,4 +70,4 @@ class SpillStore:
         return f"{safe_label}-{digest}.txt"
 
 
-__all__ = ["SPILL_DIRNAME", "SpillStore"]
+__all__ = ["OUTPUT_ARCHIVE_DIRNAME", "OutputArchive"]

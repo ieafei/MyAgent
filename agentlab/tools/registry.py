@@ -35,13 +35,13 @@ from jsonschema.exceptions import SchemaError
 
 from agentlab.tools.base import (
     DEFAULT_MAX_CHARS,
-    SpillSink,
+    OutputSink,
     Tool,
     ToolError,
     ToolResult,
     truncate_output,
 )
-from agentlab.types import ToolCallBlock, ToolDefinition, ToolResultBlock
+from agentlab.core.types import ToolCallBlock, ToolDefinition, ToolResultBlock
 
 log = logging.getLogger("agentlab.tools")
 
@@ -77,11 +77,11 @@ class ToolRegistry:
         self,
         *,
         max_chars: int = DEFAULT_MAX_CHARS,
-        spill: SpillSink | None = None,
+        output_sink: OutputSink | None = None,
     ) -> None:
         self._max_chars = max_chars
         # 落了盘才知道往哪儿写。不给也能跑，只是超长结果砍掉就真没了。
-        self._spill = spill
+        self._output_sink = output_sink
         self._tools: dict[str, Tool] = {}
         # 校验器跟着工具一起建：Schema 只在注册时编译一次，调用时不再重复解析。
         self._validators: dict[str, Draft202012Validator] = {}
@@ -149,7 +149,7 @@ class ToolRegistry:
             return ToolResult.fail(f"没有名为 {name!r} 的工具。当前可用：{available}")
 
         # 2) 解析：arguments 是 JSON 字符串；部分服务在无参数时回空串，等价于 {}。
-        args, problem = _parse_arguments(raw_args)
+        args, problem = _parse_tool_arguments(raw_args)
         if problem is not None:
             return ToolResult.fail(problem)
 
@@ -180,7 +180,7 @@ class ToolRegistry:
             )
 
         # 6) 截断：仍是正常结果，只是可能不完整；truncated 供 UI 标一句。
-        return _fit(result, self._max_chars, self._spill, name)
+        return _fit(result, self._max_chars, self._output_sink, name)
 
     def _validate(self, name: str, args: Mapping[str, object]) -> str | None:
         """返回第一处错误的说明，全通过则返回 None。
@@ -203,7 +203,7 @@ def _error_sort_key(error: object) -> str:
     return ".".join(str(p) for p in task)
 
 
-def _parse_arguments(raw: str) -> tuple[dict[str, object], str | None]:
+def _parse_tool_arguments(raw: str) -> tuple[dict[str, object], str | None]:
     """JSON 字符串 → dict。失败时返回 (空 dict, 原因)，由调用方转成失败结果。"""
     if not raw.strip():
         return {}, None
@@ -219,7 +219,7 @@ def _parse_arguments(raw: str) -> tuple[dict[str, object], str | None]:
 def _fit(
     result: ToolResult,
     max_chars: int,
-    spill: SpillSink | None,
+    output_sink: OutputSink | None,
     name: str,
 ) -> ToolResult:
     """超长结果砍中间，并附一句"下一步怎么做"。
@@ -234,7 +234,7 @@ def _fit(
     text, truncated = truncate_output(
         result.content,
         max(1, max_chars - reserve),
-        spill=None if result.truncated else spill,
+        output_sink=None if result.truncated else output_sink,
         label=name,
     )
     if not truncated:

@@ -24,7 +24,7 @@ from collections.abc import Mapping
 
 import httpx
 
-from agentlab.tools.base import SpillSink, Tool, ToolError, ToolResult, truncate_output
+from agentlab.tools.base import OutputSink, Tool, ToolError, ToolResult, truncate_output
 
 DEFAULT_TIMEOUT_S = 15.0
 """这次请求最多等多久（含连接）。网页 15 秒没开始回，多半是该换个源，而不是继续等。
@@ -40,7 +40,7 @@ MAX_BODY_BYTES = 512_000
 截断等于带宽和内存都白花。512 KB 足够装下一个长文档，又不至于把上下文预算挤爆。
 """
 
-MAX_OUTPUT_CHARS = 12_000
+FETCH_MAX_OUTPUT_CHARS = 12_000
 """回填给模型的字符上限。
 
 比 fs 的 24k 保守：网页里导航栏、广告、内联 CSS 能占掉一半，真正的正文往往只有几 KB。
@@ -87,9 +87,9 @@ class Fetch(Tool):
         "required": ["url"],
     }
 
-    def __init__(self, spill: SpillSink | None = None) -> None:
+    def __init__(self, output_sink: OutputSink | None = None) -> None:
         # fetch 本身不写工作区；落盘只是让被砍掉的正文还能读回来（见 tools/base.py）。
-        self._spill = spill
+        self._output_sink = output_sink
 
     async def run(self, args: Mapping[str, object]) -> ToolResult:
         url = _get_url_arg(args)
@@ -117,7 +117,7 @@ class Fetch(Tool):
             # from exc 不在这里：模型不需要 traceback，具体原因写进消息就够排查。
             return ToolResult.fail(f"请求失败：{url}（{type(exc).__name__}: {exc}）")
 
-        head = _header(status, content_type, len(body), cut, final_url, url)
+        head = _format_header(status, content_type, len(body), cut, final_url, url)
 
         if not _looks_textual(content_type):
             return ToolResult.fail(
@@ -134,12 +134,12 @@ class Fetch(Tool):
 
         # 网页的结论通常在开头（标题、摘要），头多留一点比尾巴值钱。
         fitted, truncated = truncate_output(
-            text, MAX_OUTPUT_CHARS, head_ratio=0.6, spill=self._spill, label=self.name
+            text, FETCH_MAX_OUTPUT_CHARS, head_ratio=0.6, output_sink=self._output_sink, label=self.name
         )
         content = f"{head}\n----\n{fitted}"
         if truncated:
             content += (
-                f"\n\n[正文已截断：只保留头尾共 {MAX_OUTPUT_CHARS} 字符。"
+                f"\n\n[正文已截断：只保留头尾共 {FETCH_MAX_OUTPUT_CHARS} 字符。"
                 "需要更多内容请用 shell 的 curl 把原文存到工作区再 read_file。]"
             )
         return ToolResult(content=content, is_error=status >= 400, truncated=truncated)
@@ -163,7 +163,7 @@ async def _read_limited(response: httpx.Response) -> tuple[bytes, bool]:
     return b"".join(chunks), False
 
 
-def _header(
+def _format_header(
     status: int,
     content_type: str,
     size: int,
@@ -231,19 +231,19 @@ def _get_url_arg(args: Mapping[str, object]) -> str:
     return url
 
 
-def make_fetch_tool(spill: SpillSink | None = None) -> Fetch:
+def make_fetch_tool(output_sink: OutputSink | None = None) -> Fetch:
     """建一个 fetch 工具。
 
     不收工作区、不收审批回调：它只发请求，构造参数里没有 root 就是"这个工具不越权"的
-    说明。`spill` 只决定超长正文要不要在工作区留一份副本，不改变它读什么。
+    说明。`output_sink` 只决定超长正文要不要在工作区留一份副本，不改变它读什么。
     """
-    return Fetch(spill)
+    return Fetch(output_sink)
 
 
 __all__ = [
     "DEFAULT_TIMEOUT_S",
     "MAX_BODY_BYTES",
-    "MAX_OUTPUT_CHARS",
+    "FETCH_MAX_OUTPUT_CHARS",
     "Fetch",
     "make_fetch_tool",
 ]

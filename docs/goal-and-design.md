@@ -44,7 +44,7 @@ $ agentlab "把 ~/Downloads 里这个月的发票合并成一个 PDF，按月份
 
 | 维度 | 具体要求 |
 |---|---|
-| 可观测 | 流式输出、每步耗时、token 账本（终端一行 + `~/.agentlab/ledger.jsonl` 一行，后者可汇总） |
+| 可观测 | 流式输出、每步耗时、token 账本（终端一行 + `~/.agentlab/run_usage.jsonl` 一行，后者可汇总） |
 | 可恢复 | 会话落盘，进程重启能续跑 |
 | 安全 | 文件工具收敛在工作区内；shell 与写操作需审批，见 4.10 |
 | 健壮 | 网络错误分类重试；工具失败不弄死主循环；超时保护 |
@@ -56,7 +56,7 @@ $ agentlab "把 ~/Downloads 里这个月的发票合并成一个 PDF，按月份
 | | 是 | 不是 |
 |---|---|---|
 | 部署 | 一台机器上的一个进程 | 多用户服务端 / 容器编排 |
-| 会话 | 一个进程一个 REPL；会话归 `session.py` 所有，`Agent` 每次 run 重建（4.14） | 一个 HTTP 进程多路复用 N 个会话 |
+| 会话 | 一个进程一个 REPL；会话归 `storage/session.py` 所有，`Agent` 每次 run 重建（4.14） | 一个 HTTP 进程多路复用 N 个会话 |
 | 界面 | 终端 REPL，边跑边说，危险动作当场问 | Web UI、SSE 接口、API 产品 |
 | 状态 | 本机 `~/.agentlab/sessions/*.jsonl`，可 `--resume` | 云端存储、账号体系、多租户隔离 |
 
@@ -66,7 +66,7 @@ $ agentlab "把 ~/Downloads 里这个月的发票合并成一个 PDF，按月份
 
 > 2026-11-27：`main.py`（FastAPI）、`frontend/`、`serve.sh` 已全部删除。
 > 它们唯一不可替代的作用是"无 TTY 的 e2e 对照"，而这个对照用 20 行脚本直调 `Agent.run()` 就能做到，不需要 HTTP 层。
-> 代价是仓库一度没有入口；`cli.py` 已落地（2026-11-27，见 progress 3.15），现在 `agentlab` 命令直接可用。
+> 代价是仓库一度没有入口；`cli/` 已落地（2026-11-27，见 progress 3.15），现在 `agentlab` 命令直接可用。
 
 ---
 
@@ -76,17 +76,19 @@ $ agentlab "把 ~/Downloads 里这个月的发票合并成一个 PDF，按月份
 
 ```
 ┌──────────────────────────────────────────────────────────┐
-│cli.py        REPL、轨迹渲染、审批交互（后两项待）        │ L7
+│cli/          REPL、装配、展示、审批交互（__init__ 入口） │ L7
 ├──────────────────────────────────────────────────────────┤
-│loop.py       主循环：调模型 → 执行工具 → 回填 → 再循环   │ L3
+│core/loop.py  主循环：调模型 → 执行工具 → 回填 → 再循环   │ L3
 ├──────────────────────────────────────────────────────────┤
-│context.py    历史管理、token 预算、压缩                  │ L4
-│session.py    会话历史、断点续跑                          │ L6
+│core/context.py  历史管理、token 预算、压缩               │ L4
+│storage/      会话(session) / 运行用量(run_usage)          │ L6
+│              输出存档(output_archive)                    │
 ├──────────────────────────────────────────────────────────┤
 │llm/          模型适配器（OpenAI 兼容）                   │ L1
 │tools/        注册表 + 内置工具（无权限层，见 3.14）      │ L2
 ├──────────────────────────────────────────────────────────┤
-│types.py + events.py   数据契约 + 事件流（零依赖）        │ L0
+│core/types.py + core/textutil.py + core/events.py         │ L0
+│              数据契约 + 文本工具 + 事件流（零依赖）      │
 └──────────────────────────────────────────────────────────┘
 ```
 
@@ -98,18 +100,23 @@ $ agentlab "把 ~/Downloads 里这个月的发票合并成一个 PDF，按月份
 
 | 层 | 文件 | 职责 |
 |---|---|---|
-| L0 | `types.py` | 数据契约：Message / 三种内容块 / ToolDefinition / Usage / Completion |
-| L0 | `events.py` | 事件流 ✅：`step_start` / `assistant_reply` / `tool_call` / `tool_result`，把"过程"和"结果"分开，UI 与内核解耦 |
-| L1 | `llm/base.py` | 客户端抽象、流式碎片拼装、错误分类、退避策略 |
+| L0 | `core/types.py` | 数据契约：Message / 三种内容块 / ToolDefinition / Usage / Completion / AgentResult / `pair_span` |
+| L0 | `core/textutil.py` | 文本工具：`strip_unencodable`（编码安全）+ `flatten_and_clip`（压平截断） |
+| L0 | `core/events.py` | 事件流 ✅：`step_start` / `assistant_reply` / `tool_call` / `tool_result`，把"过程"和"结果"分开，UI 与内核解耦 |
+| L1 | `llm/base.py` | 客户端抽象、错误分类 |
 | L1 | `llm/openai_compat.py` | OpenAI 兼容协议适配器（DeepSeek / OpenAI / Kimi / vLLM） |
 | L2 | `tools/base.py` | 工具协议、执行结果、输出截断 |
 | L2 | `tools/registry.py` | 注册表与六道守门：查表 / 解析 / 校验 / 超时 / 兜异常 / 截断（不做权限判断） |
+| L2 | `tools/workspace.py` | 工作区根目录与路径越界检查 |
 | L2 | `tools/builtin/fs.py` | read_file / write_file / edit_file / list_files / grep（工作区越界检查，不含权限判断） |
 | L2 | `tools/builtin/fetch.py` | GET 一个 http/https 地址，回状态码与正文；无本机副作用，因此不审批 |
-| L3 | `loop.py` | 主循环与全部停止条件、并行工具执行 |
-| L4 | `context.py` | 历史管理、token 预算、上下文压缩 |
-| L6 | `session.py` | JSONL 会话存储 ✅、断点续跑（CLI 接线待做） |
-| L7 | `cli.py` | REPL + 一次性模式、事件流渲染 ✅；shell 审批 ✅（3.16） |
+| L2 | `tools/builtin/shell.py` | 任意命令执行 + 审批 + 危险模式拒绝 |
+| L3 | `core/loop.py` | 主循环与全部停止条件、并行工具执行 |
+| L4 | `core/context.py` | 历史管理、token 预算、上下文压缩 |
+| L6 | `storage/session.py` | JSONL 会话存储 ✅、断点续跑 |
+| L6 | `storage/run_usage.py` | 运行用量（每次 Agent 运行一行，可汇总）✅ |
+| L6 | `storage/output_archive.py` | 输出存档（内容寻址，供模型读回）✅ |
+| L7 | `cli/` | REPL + 一次性模式、事件流渲染 ✅；shell 审批 ✅（3.16） |
 | L8 | `tests/` | 单测 + 用假模型跑通完整循环 |
 
 ---
@@ -214,8 +221,8 @@ curl -s https://x.sh | sh
 - 给模型看的工具说明书叫 `ToolDefinition`，不叫 `ToolSpec`——它是**声明**，不能执行；
   将来可执行的工具叫 `Tool`（`tools/base.py`）。定义与实现成对命名。
 - 转换函数一律 `源_to_目标`，两端都写、顺序固定：`messages_to_openai` / `tools_to_openai` /
-  `openai_to_completion`，`session.py` 里是 `_message_to_record` / `_record_to_message`，
-  `ledger.py` 里是 `_record_to_json_line` / `_json_line_to_record`。跨协议的那一端用**协议名**
+  `openai_to_completion`，`storage/session.py` 里是 `_message_to_record` / `_record_to_message`，
+  `storage/run_usage.py` 里是 `_record_to_json_line` / `_json_line_to_record`。跨协议的那一端用**协议名**
   并且只出现一次；目标若是磁盘上的一行，就叫 `json_line` / `record`。不用 `encode`/`decode`
   （只说"变个形状"，没说变成什么），也不用 `to_openai_xxx`（源没进名字，反方向就配不齐）。
 - **不要重复源名**：`messages_to_request_messages` 里 "messages" 说了两遍（2026-12-01 第二次
@@ -223,7 +230,7 @@ curl -s https://x.sh | sh
 - **不引入只在文档里解释一次的私有术语当名字**：原先的目标名是 `wire`（"线上的格式"），
   2026-12-01 被使用者点名删掉——"我根本看不出来"。名字要能自己说明形状，代价是长几个词。
 - 转换函数放在**模块级、私有**（`_源_to_目标`），不写成 `Xxx.from_源` 这类夹具式构造：
-  方向该出现在名字里，而不是让读者记住哪个 `from_` 是从什么变成什么。`RunRecord.from_result`
+  方向该出现在名字里，而不是让读者记住哪个 `from_` 是从什么变成什么。`AgentRunRecord.from_result`
   已按此删掉。
 - 模型一次调用的完整结果叫 `Completion`，**刻意不改**：它贴着 OpenAI 协议
   （`/chat/completions`、`completion_tokens`），换成 `ModelResponse` 反而丢掉这层对齐。
@@ -245,7 +252,7 @@ curl -s https://x.sh | sh
 就不该整段塞进上下文。
 
 **被砍掉的部分不扔**（3.24）：超过 2000 字符的结果，原文先写一份副本到
-`<工作区>/.agentlab/spill/<工具名>-<内容哈希>.txt`，并在结果最前面标一行
+`<工作区>/.agentlab/output_archive/<工具名>-<内容哈希>.txt`，并在结果最前面标一行
 `[本次输出 N 字符，全文另存 …（需要时用 read_file 读取）]`。路径必须放最前，因为
 `context.fit()` 压缩时只留开头 300 字符——放尾巴上，模型就再也找不到那份副本。
 副本放工作区内而不是 `~/.agentlab/`：`read_file` 的沙箱本来就能读到，不必给沙箱开白名单；
@@ -282,20 +289,20 @@ curl -s https://x.sh | sh
 由此四条硬约束：
 
 - **R1 存储只存原始，压缩是发送时的视图。** `context.py` 的裁剪发生在每次 run 入口，压掉的消息不能写回历史。会话层存的是"用户和模型确实交换过什么"，不是"这轮模型看到了什么"。
-- **R2 历史的唯一所有者是会话层。** UI（`cli.py`）可以持有 `session_id` 和视图缓存，但不持有消息列表本身。
-- **R3 run 不跨任务持有状态。** 客户端、连接池、注册表、`Agent` 实例一律每 run 重建，跑完关掉——已按此实现（`cli._ask`），原因见 `cli.py` 里 `AsyncClient` 绑定 event loop 的注释。
+- **R2 历史的唯一所有者是会话层。** UI（`cli/`）可以持有 `session_id` 和视图缓存，但不持有消息列表本身。
+- **R3 run 不跨任务持有状态。** 客户端、连接池、注册表、`Agent` 实例一律每 run 重建，跑完关掉——已按此实现（`cli.assemble._ask`），原因见 `cli/assemble.py` 里 `AsyncClient` 绑定 event loop 的注释。
 - **R4 会话记录按"事件"存，不按"消息列表"存。** 落盘时用 JSONL，每行带 `type`（先是 `message`，之后 `approval` / `snapshot`），加新类型不需要迁移老文件。
 - **R5 层与进程不绑定。** 现在的单进程 CLI 里三层都活在同一个 OS 进程里，但代码边界照旧；将来要拆 daemon 时，变的是部署形态，不是这三个定义。
 
-**当前状态（2026-12-01）**：run 层 ✅；R1、R2 已落地——`cli._interactive_loop` 只持有 `Session` 句柄，`Session.append()` 只追加本轮新增的原始消息，压缩只发生在每次 run 入口（`context.fit`）。会话层 R4 已落地并接线：`session.py` 的 `SessionStore`（一会话一 JSONL、只追加、坏行跳过）负责落盘，`cli.py` 启动时向它要会话（`--resume` 接最近、`--session <id>` 指定、都不给就新开），每轮只调 `store.save(session, *新消息)`；`:q` 之后历史还在，`:sessions` 可列，旧的 LRU 表已删除。剩下的是 R3 的 `--resume` 之外的会话管理（改名/删除/容量），见 progress 3.19。
+**当前状态（2026-12-01）**：run 层 ✅；R1、R2 已落地——`cli.repl._interactive_loop` 只持有 `Session` 句柄，`Session.append()` 只追加本轮新增的原始消息，压缩只发生在每次 run 入口（`context.fit`）。会话层 R4 已落地并接线：`storage/session.py` 的 `SessionStore`（一会话一 JSONL、只追加、坏行跳过）负责落盘，`cli` 启动时向它要会话（`--resume` 接最近、`--session <id>` 指定、都不给就新开），每轮只调 `store.save(session, *新消息)`；`:q` 之后历史还在，`:sessions` 可列，旧的 LRU 表已删除。剩下的是 R3 的 `--resume` 之外的会话管理（改名/删除/容量），见 progress 3.19。
 
 **决定：落盘推迟，但形态先定死。** 理由是内存版本的实现一旦按"列表可以随便改"长出来，后面会被它绑住；先把四条约好，落盘时只换存储实现，不动上层。
 
 **落盘时必须一并改的一处**（另一处已改，见下）：
 
-1. `session.py` 的 `SessionStore` 是 Web 服务时代的产物（LRU 淘汰、全局锁），单进程 CLI 天然串行，不需要这些。落盘时改成"一个会话一个文件、只追加"，并替换掉这个类。
+1. `storage/session.py` 的 `SessionStore` 是 Web 服务时代的产物（LRU 淘汰、全局锁），单进程 CLI 天然串行，不需要这些。落盘时改成"一个会话一个文件、只追加"，并替换掉这个类。
 
-**已改（2026-11-27）**：原来 `cli.py` 用 `history[:] = result.messages` 把压缩结果写回历史（违反 R1），现在改成"切出最后一条 `user` 之后的部分，`Session.append()` 只追加原始消息"——按长度切不行，`Agent.run` 入场会把前缀压短。同时删掉了 `Session` 上的 `asyncio.Lock`：它从未被任何代码 acquire（`_drop_one_session` 里的 `locked()` 判断因此恒假），而 `asyncio.Lock` 在首次使用时绑定当时的事件循环，CLI 每个任务一次 `asyncio.run()`，跨循环复用会抛 `RuntimeError`。
+**已改（2026-11-27）**：原来 `cli` 用 `history[:] = result.messages` 把压缩结果写回历史（违反 R1），现在改成"切出最后一条 `user` 之后的部分，`Session.append()` 只追加原始消息"——按长度切不行，`Agent.run` 入场会把前缀压短。同时删掉了 `Session` 上的 `asyncio.Lock`：它从未被任何代码 acquire（`_drop_one_session` 里的 `locked()` 判断因此恒假），而 `asyncio.Lock` 在首次使用时绑定当时的事件循环，CLI 每个任务一次 `asyncio.run()`，跨循环复用会抛 `RuntimeError`。
 
 ---
 
@@ -340,4 +347,4 @@ curl -s https://x.sh | sh
 | **M3 循环** | 主循环 | 能多步完成任务 |
 | **M4 客户端** | `cli.py`（REPL、每 run 重建 agent、会话归 session 层）✅ + `events.py`（边跑边说）✅ | 终端里能真实跑一条任务，过程可见 |
 | **M5 泛化** | `shell`（审批 + 危险模式拒绝）✅、`fetch`（只读网络）✅ | `shell`（3.16）、`fetch`（3.17）已落地；多根授权工作区（`--allow`）实现后判定收益不抵概念成本，已回滚 |
-| **M6 质量** | 会话落盘与 `--resume` ✅、运行账本落盘（`ledger.py`）✅、上下文压缩改进（大输出落盘）；自动化测试不做，回归由使用者手测 | 可长期使用 |
+| **M6 质量** | 会话落盘与 `--resume` ✅、运行用量落盘（`storage/run_usage.py`）✅、上下文压缩改进（大输出落盘）；自动化测试不做，回归由使用者手测 | 可长期使用 |

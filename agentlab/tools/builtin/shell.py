@@ -26,7 +26,7 @@ import signal
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 
-from agentlab.tools.base import SpillSink, Tool, ToolError, ToolResult, truncate_output
+from agentlab.tools.base import OutputSink, Tool, ToolError, ToolResult, truncate_output
 from agentlab.tools.workspace import Workspace
 
 log = logging.getLogger("agentlab.tools")
@@ -40,7 +40,7 @@ MAX_COMMAND_TIMEOUT_S = 600.0
 MAX_COMMAND_CHARS = 4_000
 """命令字符串上限。正常命令几十字符，4k 足够长；更长的多半是把文件内容塞进来了。"""
 
-MAX_OUTPUT_CHARS = 16_000
+SHELL_MAX_OUTPUT_CHARS = 16_000
 """回填给模型的输出上限。比 fs 工具的 24k 保守：命令输出里的噪音更多。"""
 
 Approver = Callable[[str, str], Awaitable[bool]]
@@ -120,11 +120,11 @@ class Shell(Tool):
         self,
         workspace: Workspace,
         approve: Approver | None = None,
-        spill: SpillSink | None = None,
+        output_sink: OutputSink | None = None,
     ) -> None:
         self._workspace = workspace
         self._approve = approve
-        self._spill = spill
+        self._output_sink = output_sink
 
     async def run(self, args: Mapping[str, object]) -> ToolResult:
         command = _get_command_arg(args)
@@ -170,7 +170,7 @@ class Shell(Tool):
             return ToolResult.fail(f"命令无法启动：{exc}")
 
         try:
-            out, err = await asyncio.wait_for(sub_process.communicate(), timeout=timeout)
+            stdout_bytes, stderr_bytes = await asyncio.wait_for(sub_process.communicate(), timeout=timeout)
         except TimeoutError:
             await _terminate(sub_process)
             return ToolResult.fail(
@@ -181,9 +181,9 @@ class Shell(Tool):
 
         # 被信号杀死时 returncode 是负数（如 -9 = SIGKILL），照实告诉模型。
         code = sub_process.returncode if sub_process.returncode is not None else -1
-        stdout = out.decode("utf-8", errors="replace")
-        stderr = err.decode("utf-8", errors="replace")
-        return _result(code, stdout, stderr, self._spill, self.name)
+        stdout = stdout_bytes.decode("utf-8", errors="replace")
+        stderr = stderr_bytes.decode("utf-8", errors="replace")
+        return _format_result(code, stdout, stderr, self._output_sink, self.name)
 
 
 def _dangerous(command: str) -> str | None:
@@ -210,11 +210,11 @@ async def _terminate(sub_process: asyncio.subprocess.Process) -> None:
     await sub_process.wait()
 
 
-def _result(
+def _format_result(
     code: int,
     stdout: str,
     stderr: str,
-    spill: SpillSink | None,
+    output_sink: OutputSink | None,
     label: str,
 ) -> ToolResult:
     """把退出码与两路输出拼成一段给模型看的文本。"""
@@ -235,7 +235,7 @@ def _result(
 
     # head_ratio 给 0.3：命令报错的结论通常在最后几行，多留尾巴。
     text, truncated = truncate_output(
-        body, MAX_OUTPUT_CHARS, head_ratio=0.3, spill=spill, label=label
+        body, SHELL_MAX_OUTPUT_CHARS, head_ratio=0.3, output_sink=output_sink, label=label
     )
     content = f"{head}\n{text}"
     if truncated:
@@ -269,15 +269,15 @@ def _get_timeout_arg(args: Mapping[str, object]) -> float:
 def make_shell_tool(
     root: str | Path = ".",
     approve: Approver | None = None,
-    spill: SpillSink | None = None,
+    output_sink: OutputSink | None = None,
 ) -> Shell:
     """建一个绑定工作区根与审批回调的 shell 工具。
 
     调用方不传 approve 时工具仍然可用，但每条命令都会被拒绝——这是有意的默认值：
-    库不该在"没人看着"的时候静默执行任意命令。传 `spill` 才会把超长输出留一份副本
+    库不该在"没人看着"的时候静默执行任意命令。传 `output_sink` 才会把超长输出留一份副本
     （见 `tools/base.py` 的 `truncate_output`），不传就还是砍完即弃。
     """
-    return Shell(Workspace(root), approve, spill)
+    return Shell(Workspace(root), approve, output_sink)
 
 
 __all__ = [

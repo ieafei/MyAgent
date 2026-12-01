@@ -3,7 +3,7 @@
 > 记录"怎么跟我一起写这个项目"，不是技术设计。
 > 技术上的取舍见 [goal-and-design.md](goal-and-design.md)，进度见 [progress.md](progress.md)。
 >
-> 最后更新：2026-12-01
+> 最后更新：2026-12-02
 
 ---
 
@@ -120,10 +120,21 @@
 3. **禁止缩写命名**（变量、参数、函数、字段都一样）：`run`、`line`、`fh`、`raw`、`res`
    这类不许出现。`_run_to_line` 已被点名删掉——"`run` 是什么意思？`line` 又是什么意思？"
    单位后缀（`_ms`）和行业通用词（`id`、`url`、`http`）不算缩写。
+   **变量名同样如此，宁长勿短**：`output = OutputArchive(...)` 要写成
+   `output_archive`（是 `OutputArchive` 实例）或参数写成 `output_sink`
+   （类型是 `OutputSink`）；`registry` 写成 `tool_registry`；`fh` 写成
+   `file_handle`；`out`/`err` 是字节就写 `stdout_bytes`/`stderr_bytes`。
+   用多个单词组合点明类型与含义，而不是靠上下文猜。
 4. **函数名要体现它真正在做什么**：`records()` 明明按 `session_id` 过滤，就必须叫
    `records_of_session(session_id)`。"全部"和"某一个"分成两个有名字的方法，不要用
-   `session_id=None` 把两种语义塞进一个名字。
+   `session_id=None` 把两种语义塞进一个名字。单字函数名一般太泛，要补上动作与对象：
+   `_result` → `_format_result`、`_header` → `_format_header`、`_parse_arguments` →
+   `_parse_tool_arguments`；`clip_whitespace`（读起来像"裁剪空白"）→ `flatten_and_clip`
+   （点明"压平 + 截断"两个动作）。
 5. **不引入只在文档里解释一次的私有术语当名字**：`wire`（"线上的格式"）已被点名删掉。
 6. **名字里的词不重复**：`messages_to_request_messages`（"messages" 两遍）、
    `_response_usage_to_usage`（"usage" 两遍）都被点名过，改成 `messages_to_openai` /
    `_openai_to_usage`。跨协议的那一端用协议名，并且只写一次；方向交给 `_to_` 前后的顺序。
+7. **文件名 / 模块名同样要自明，宁长勿短**：`spill.py`（读者要问"溢出什么？"）改成
+   `output_archive.py`；`ledger.py`（"谁的用量？"）改成 `run_usage.py`。文件名跟着包里
+   最核心的类走（snake_case 的类名），不要为了短只留一个单字。

@@ -30,9 +30,10 @@ from .events import (
     ToolCallFinished,
     ToolCallStarted,
 )
-from .llm.base import LLMClient
-from .tools.registry import ToolRegistry
-from .types import Message, StopReason, Usage
+from ..llm.base import LLMClient
+from .textutil import flatten_and_clip
+from ..tools.registry import ToolRegistry
+from .types import AgentResult, Message, Usage
 
 log = logging.getLogger("agentlab.loop")
 
@@ -48,32 +49,13 @@ class StepLimitError(RuntimeError):
 
     宁可报错也不静默返回半成品：调用方看到异常才知道"任务没完成"。
     真正要防的不是模型笨，而是它在两个工具之间来回试探、每轮都以为有进展——
-    这正是账单失控的典型形状。
+    这正是用量失控的典型形状。
     """
 
     def __init__(self, steps: int, last_message: Message | None = None) -> None:
         super().__init__(f"达到最大步数 {steps}，模型仍在调用工具")
         self.steps = steps
         self.last_message = last_message
-
-
-@dataclass(frozen=True, slots=True)
-class AgentResult:
-    """一次 agent 任务的完整结果。
-
-    last_llm_text 是最后一轮模型的自然语言回答（可能为空，比如它只调了工具就结束）；
-    messages 是完整轨迹，含所有 tool 结果，回放/排查都靠它；
-    usage 是**所有轮次之和**，而不是最后一轮——账要算全。
-    """
-
-    last_llm_text: str
-    messages: tuple[Message, ...]
-    usage: Usage
-    steps: int
-    stop_reason: StopReason
-    model: str = ""
-    reasoning: str | None = None
-    """最后一轮模型的思考。中间各轮的思考在日志 [think] 里，这里只留收尾那条。"""
 
 
 @dataclass(slots=True)
@@ -134,7 +116,11 @@ class Agent:
 
             tool_calls = completion.message.tool_calls()
             if completion.reasoning:
-                log.info("[think] step=%d %s", step, _clip(completion.reasoning))
+                log.info(
+                    "[think] step=%d %s",
+                    step,
+                    flatten_and_clip(completion.reasoning, _THINK_LIMIT),
+                )
             # 工具轮连工具名一起打：排查"它到底调了什么"时不用回头翻轨迹。
             # 收工轮没有工具，打 "-" 占位，各行列数一致才好扫。
             tool_names = ",".join(call.name for call in tool_calls) or "-"
@@ -142,7 +128,7 @@ class Agent:
                 "[loop] step=%d stop=%s tools=%s in=%d out=%d cached=%d %dms",
                 step,
                 completion.stop_reason,
-                _clip(tool_names, _TOOLS_LIMIT),
+                flatten_and_clip(tool_names, _TOOLS_LIMIT),
                 completion.usage.input_tokens,
                 completion.usage.output_tokens,
                 completion.usage.cached_input_tokens,
@@ -223,11 +209,6 @@ class Agent:
         return messages
 
 
-def _clip(text: str, limit: int = _THINK_LIMIT) -> str:
-    flat = " ".join(text.split())
-    return flat if len(flat) <= limit else flat[:limit] + "…"
-
-
 def _emit(on_event: EventHandler | None, event: Event) -> None:
     """把事件交给订阅者；订阅者抛错只记日志，不打断任务。
 
@@ -243,4 +224,4 @@ def _emit(on_event: EventHandler | None, event: Event) -> None:
         log.warning("[event] 订阅者抛错，已忽略（任务继续）", exc_info=True)
 
 
-__all__ = ["Agent", "AgentResult", "StepLimitError"]
+__all__ = ["Agent", "StepLimitError"]

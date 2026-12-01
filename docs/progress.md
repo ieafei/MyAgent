@@ -1,7 +1,13 @@
 # MyAgent · 当前进展
 
-> 最后更新：2026-11-30
+> 最后更新：2026-12-02
 > 文档目的：记录"现在到哪一步了"，方便随时中断、随时接上。
+>
+> **2026-12-02 重命名说明**：本日志写作时还是扁平目录，之后做了一轮目录/命名重构，下文旧名按此映射：
+> `types.py` / `events.py` / `encodable.py` / `loop.py` / `context.py` → `core/`（`encodable.py` 已并入 `core/textutil.py`）；
+> `session.py` → `storage/session.py`、`ledger.py` → `storage/run_usage.py`、`spill.py` → `storage/output_archive.py`；
+> `cli.py` → `cli/` 子包；`RunRecord` / `RunSummary` / `RunLedger` → `AgentRunRecord` / `AgentRunSummary` / `AgentRunUsage`。
+> 术语层面：`spill`（溢出副本）→ `output_archive`（输出存档）；`ledger`（账本）→ `usage`（运行用量）。
 
 ---
 

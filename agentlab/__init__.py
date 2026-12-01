@@ -1,6 +1,7 @@
 """agentlab：从零实现一个生产级 agent。"""
 
-from .loop import Agent, AgentResult, StepLimitError
+from .core.loop import Agent, StepLimitError
+from .core.types import AgentResult
 
 __version__ = "0.1.0"
 

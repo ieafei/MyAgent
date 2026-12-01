@@ -23,7 +23,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
-from .types import ContentBlock, Message, ToolCallBlock, ToolResultBlock
+from .types import ContentBlock, Message, ToolCallBlock, ToolResultBlock, pair_span
 
 DEFAULT_BUDGET_TOKENS = 24_000
 """单次请求的输入预算。给输出和工具往返留出余量，24k 约等于 4.8 万字符。"""
@@ -95,29 +95,29 @@ def fit(
     if before_tokens <= max_tokens:
         return FitResult(list(messages), before_tokens, before_tokens, 0, 0)
 
-    out = list(messages)
+    fitted_messages = list(messages)
     # system 永远在头上，最后 keep_recent 条是现场；head 到 squeezable_end 之间才是可牺牲的。
-    head = 1 if out and out[0].role == "system" else 0
-    squeezable_end = max(head, len(out) - keep_recent)
+    head = 1 if fitted_messages and fitted_messages[0].role == "system" else 0
+    squeezable_end = max(head, len(fitted_messages) - keep_recent)
 
     squeezed = 0
     for i in range(head, squeezable_end):
-        compressed = _squeeze_tool_message(out[i], tool_keep_chars)
+        compressed = _squeeze_tool_message(fitted_messages[i], tool_keep_chars)
         if compressed is not None:
-            out[i] = compressed
+            fitted_messages[i] = compressed
             squeezed += 1
 
     dropped = 0
     # 每次只从 head 删，并用"删完还剩多少"重新判断，而不是把边界跟着左移——
     # 跟着移会在消息很少时把保留区一起吃掉，连 system 都保不住。
-    while estimate_messages(out) > max_tokens and len(out) - head > keep_recent:
-        span = _pair_span(out, head)
-        if len(out) - head - span < keep_recent:
+    while estimate_messages(fitted_messages) > max_tokens and len(fitted_messages) - head > keep_recent:
+        span = pair_span(fitted_messages, head)
+        if len(fitted_messages) - head - span < keep_recent:
             break
-        del out[head : head + span]
+        del fitted_messages[head : head + span]
         dropped += span
 
-    return FitResult(out, before_tokens, estimate_messages(out), squeezed, dropped)
+    return FitResult(fitted_messages, before_tokens, estimate_messages(fitted_messages), squeezed, dropped)
 
 
 def _squeeze_tool_message(message: Message, keep_chars: int) -> Message | None:
@@ -136,19 +136,6 @@ def _squeeze_block(block: ContentBlock, keep_chars: int) -> ContentBlock:
         return block
     note = f"…[已压缩：原文 {len(block.content)} 字符]"
     return replace(block, content=block.content[:keep_chars] + note)
-
-
-def _pair_span(messages: Sequence[Message], index: int) -> int:
-    """从 `index` 开始，这一条连同它必须一起走的兄弟，一共几条。
-
-    `assistant(tool_calls)` 后面必须紧跟它的 `tool` 消息，只删一半就是非法历史。
-    """
-    if messages[index].role != "assistant" or not messages[index].tool_calls():
-        return 1
-    span = 1
-    while index + span < len(messages) and messages[index + span].role == "tool":
-        span += 1
-    return span
 
 
 __all__ = [

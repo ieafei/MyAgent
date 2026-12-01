@@ -40,8 +40,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
 
-from .encodable import strip_unencodable
-from .types import Message, Role, TextBlock, ToolCallBlock, ToolResultBlock
+from ..core.textutil import strip_unencodable
+from .jsonl import append_lines, iter_lines
+from ..core.types import Message, Role, TextBlock, ToolCallBlock, ToolResultBlock, pair_span
 
 log = logging.getLogger(__name__)
 
@@ -91,19 +92,12 @@ class Session:
 
         1. `system` 永远不丢（它在最前，是整场对话的前提）；
         2. 丢 `assistant(tool_calls)` 时，把它后面连续的 `tool` 消息一起丢——留一半
-           就是非法历史，下一次请求直接 400。
+           就是非法历史，下一次请求直接 400。这条配对规则在 `pair_span`（types.py）。
         """
         preserve = 1 if self.messages and self.messages[0].role == "system" else 0
         dropped = 0
         while len(self.messages) > limit and len(self.messages) > preserve:
-            head = self.messages[preserve]
-            span = 1
-            if head.role == "assistant" and head.tool_calls():
-                while (
-                    preserve + span < len(self.messages)
-                    and self.messages[preserve + span].role == "tool"
-                ):
-                    span += 1
+            span = pair_span(self.messages, preserve)
             del self.messages[preserve : preserve + span]
             dropped += span
         return dropped
@@ -234,17 +228,11 @@ class SessionStore:
         if not messages:
             return
         now = time.time()
-        lines = [
-            json.dumps(
-                {"type": "message", "ts": now, "message": _message_to_record(m)},
-                ensure_ascii=False,
-            )
+        records = [
+            {"type": "message", "ts": now, "message": _message_to_record(m)}
             for m in messages
         ]
-        path = self.path(session.id)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as fh:
-            fh.write("\n".join(lines) + "\n")
+        append_lines(self.path(session.id), records)
         session.append(*messages)
 
     def ids(self) -> list[str]:
@@ -269,22 +257,18 @@ class SessionStore:
         messages: list[Message] = []
         stamps: list[float] = []
         bad = 0
-        with path.open(encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    record = cast(dict[str, object], json.loads(line))
-                    kind = record.get("type")
-                    if kind != "message":
-                        raise ValueError(f"未知记录类型 {kind!r}")
-                    messages.append(_record_to_message(record["message"]))
-                except (ValueError, KeyError, TypeError) as exc:
-                    bad += 1
-                    log.warning("[session] 跳过 %s 的坏行：%s", path.name, exc)
-                    continue
-                stamps.append(float(cast(float, record.get("ts") or 0.0)))
+        for line in iter_lines(path):
+            try:
+                record = cast(dict[str, object], json.loads(line))
+                kind = record.get("type")
+                if kind != "message":
+                    raise ValueError(f"未知记录类型 {kind!r}")
+                messages.append(_record_to_message(record["message"]))
+            except (ValueError, KeyError, TypeError) as exc:
+                bad += 1
+                log.warning("[session] 跳过 %s 的坏行：%s", path.name, exc)
+                continue
+            stamps.append(float(cast(float, record.get("ts") or 0.0)))
 
         session = Session(
             id=session_id,

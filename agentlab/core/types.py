@@ -15,6 +15,7 @@
    Kimi / vLLM 时，适配器只剩"发 HTTP + 拼 JSON"这一层。
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -264,10 +265,49 @@ class Completion:
     """
 
 
+@dataclass(frozen=True, slots=True)
+class AgentResult:
+    """一次 agent 任务的完整结果。
+
+    `last_llm_text` 是最后一轮模型的自然语言回答（可能为空，比如它只调了工具就结束）；
+    `messages` 是完整轨迹，含所有 tool 结果，回放/排查都靠它；
+    `usage` 是**所有轮次之和**，而不是最后一轮——账要算全。
+
+    放在 types.py 而不是 loop.py：它是纯数据，没有流程。存储层（`storage/run_usage.py`）
+    要引用它做账，若留在 loop.py，存储层就得反向依赖执行层。
+    """
+
+    last_llm_text: str
+    messages: tuple[Message, ...]
+    usage: Usage
+    steps: int
+    stop_reason: StopReason
+    model: str = ""
+    reasoning: str | None = None
+    """最后一轮模型的思考。中间各轮的思考在日志 [think] 里，这里只留收尾那条。"""
+
+
+def pair_span(messages: Sequence[Message], index: int) -> int:
+    """从 `index` 起，这一条连同必须一起走的兄弟，一共几条。
+
+    `assistant(tool_calls)` 后面必须紧跟它的 `tool` 消息，只删一半就是非法历史。
+    裁剪逻辑（`context.fit` 按 token、`storage.Session.trim` 按条数）共用这一条规则，
+    所以放在数据契约里，而不是各自内联一份。
+    """
+    if messages[index].role != "assistant" or not messages[index].tool_calls():
+        return 1
+    span = 1
+    while index + span < len(messages) and messages[index + span].role == "tool":
+        span += 1
+    return span
+
+
 __all__ = [
+    "AgentResult",
     "Completion",
     "ContentBlock",
     "Message",
+    "pair_span",
     "Role",
     "StopReason",
     "TextBlock",

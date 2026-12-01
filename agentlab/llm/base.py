@@ -23,7 +23,8 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 
-from agentlab.types import Completion, Message, ToolDefinition
+from agentlab.core.textutil import flatten_and_clip
+from agentlab.core.types import Completion, Message, ToolDefinition
 
 # ---------------------------------------------------------------------------
 # 错误分类
@@ -98,12 +99,6 @@ class ResponseFormatError(LLMError):
     """
 
 
-def _short(body: str) -> str:
-    """压成一行并截断，避免把整页 HTML 打进终端。"""
-    flat = " ".join(body.split())
-    return flat if len(flat) <= _BODY_LIMIT else flat[:_BODY_LIMIT] + "…"
-
-
 def error_from_status(
     status: int,
     body: str = "",
@@ -115,7 +110,7 @@ def error_from_status(
     集中在这里的原因：分类一旦散落到各个适配器，就一定会出现
     "这个适配器把 429 当致命错误、那个当服务端错误"的情况。
     """
-    detail = _short(body)
+    detail = flatten_and_clip(body, _BODY_LIMIT)
     suffix = f" | {detail}" if detail else ""
 
     if status in (401, 403):
