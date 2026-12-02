@@ -29,9 +29,10 @@ from typing import Literal
 from .types import StopReason, Usage
 
 # ---------------------------------------------------------------------------
-# 四个事件：一轮 step 的生命周期就是它们的顺序
+# 五个事件：一轮 step 的生命周期就是它们的顺序
 #
 #   prompt 发出去                → StepStarted
+#   模型逐字吐正文（流式）        → TextDelta（零到多条）
 #   模型回来（可能带 tool_calls）→ AssistantReplied
 #   要执行工具                   → ToolCallStarted（每个调用一条）
 #   工具回来了                   → ToolCallFinished（每个调用一条）
@@ -51,6 +52,20 @@ class StepStarted:
 
     step: int
     type: Literal["step_start"] = "step_start"
+
+
+@dataclass(frozen=True, slots=True)
+class TextDelta:
+    """流式回答里的一段正文增量。
+
+    只在流式时出现（`OpenAIClient.stream` 逐块吐）。收工轮和工具轮都会流，所以它
+    **不带 stop_reason**——那要等 `AssistantReplied` 才知道。UI 拿到它就该直接写屏、
+    不加换行，几段拼起来就是完整回答。
+    """
+
+    step: int
+    text: str
+    type: Literal["text_delta"] = "text_delta"
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,7 +126,7 @@ class ToolCallFinished:
     type: Literal["tool_result"] = "tool_result"
 
 
-Event = StepStarted | AssistantReplied | ToolCallStarted | ToolCallFinished
+Event = StepStarted | TextDelta | AssistantReplied | ToolCallStarted | ToolCallFinished
 
 EventHandler = Callable[[Event], None]
 """订阅者签名：同步、立即返回、不返回值。
@@ -129,6 +144,7 @@ __all__ = [
     "Event",
     "EventHandler",
     "StepStarted",
+    "TextDelta",
     "ToolCallFinished",
     "ToolCallStarted",
 ]

@@ -14,14 +14,17 @@
 它不解决的问题（故意的）：
 
 - 不碰网络、不拼 JSON —— 那是 openai_compat.py
-- 不做流式、不做重试 —— 各有各的文件，等真需要时再加
+- 不做重试 —— 等真需要时再加
 - 不校验模型返回的字段 —— 那是适配器在解析时顺手做的事
+
+流式只在这里定契约（`stream_completion()` + `StreamChunk`），真正的 SSE 解析在 openai_compat.py。
 """
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
+from dataclasses import dataclass
 
 from agentlab.core.textutil import flatten_and_clip
 from agentlab.core.types import Completion, Message, ToolDefinition
@@ -132,6 +135,20 @@ def error_from_status(
 # ---------------------------------------------------------------------------
 
 
+@dataclass(frozen=True, slots=True)
+class StreamChunk:
+    """流式响应里的一块，二选一：
+
+    - 正文增量：`text` 非空、`completion` 为 None；
+    - 流结束：`completion` 非 None（完整结果，含 tool_calls 与 usage），`text` 为空串。
+
+    用两个字段而不是两个子类：流式本身已经够多状态，别再引入继承。
+    """
+
+    text: str = ""
+    completion: Completion | None = None
+
+
 class LLMClient(ABC):
     """一个"把消息列表变成 Completion"的东西。
 
@@ -139,7 +156,8 @@ class LLMClient(ABC):
     `class OpenAIClient(LLMClient)` 一眼可见，也让漏实现方法在
     实例化时就报错，而不是等到第一次调用。
 
-    刻意只有一个方法：接口越窄，假客户端越好写，主循环越好测。
+    两个方法：`complete()` 拿整包结果，`stream_completion()` 拿过程（正文增量 + 最终整包）。
+    `stream_completion()` 有默认实现（内部调 `complete`），所以假客户端仍只需实现 `complete()`。
     """
 
     @property
@@ -160,6 +178,21 @@ class LLMClient(ABC):
         **永远不返回 None、永远不打印任何东西**（渲染是 cli 的事）。
         """
 
+    async def stream_completion(
+        self,
+        messages: Sequence[Message],
+        *,
+        tools: Sequence[ToolDefinition] = (),
+    ) -> AsyncIterator[StreamChunk]:
+        """流式发一轮对话，逐块吐正文增量，最后吐完整 Completion。
+
+        默认实现直接调 `complete()`，只吐一个「流结束」chunk——等于不流式。
+        要真正流式的实现（`OpenAIClient`）覆写它。假客户端因此仍只需实现 `complete`。
+        失败抛 LLMError 子类，与 `complete` 同口径。
+        """
+        completion = await self.complete(messages, tools=tools)
+        yield StreamChunk(completion=completion)
+
 
 __all__ = [
     "AuthError",
@@ -170,5 +203,6 @@ __all__ = [
     "RateLimitError",
     "ResponseFormatError",
     "ServerError",
+    "StreamChunk",
     "error_from_status",
 ]

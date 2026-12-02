@@ -11,7 +11,6 @@ import asyncio
 import sys
 
 from rich.console import Console
-from rich.markdown import Markdown
 from rich.markup import escape
 
 from ..core.events import (
@@ -19,6 +18,7 @@ from ..core.events import (
     Event,
     EventHandler,
     StepStarted,
+    TextDelta,
     ToolCallFinished,
     ToolCallStarted,
 )
@@ -74,11 +74,17 @@ def _stream_handler(console: Console) -> EventHandler:
     def on_event(event: Event) -> None:
         if isinstance(event, StepStarted):
             console.print(f"[dim]· 第 {event.step} 步[/]")
+        elif isinstance(event, TextDelta):
+            # 逐字冒：直接写原始文本、立即 flush。不用 console.print——它会给每段
+            # 加换行，还会把文本里的 [ ] 当 rich 标记解析。
+            sys.stdout.write(event.text)
+            sys.stdout.flush()
         elif isinstance(event, AssistantReplied):
-            # 只有"要动手"那一轮的说明才在这里打。收尾轮的回答由 `_render` 用
-            # Markdown 重画一遍，先打一次就成了重复。
-            if event.text.strip() and event.stop_reason != "end_turn":
-                console.print(f"  [dim]{escape(flatten_and_clip(event.text, 120))}[/]")
+            # 正文已经由 TextDelta 逐字打过，这里只在工具轮补一个换行收尾，
+            # 让"↳ 工具"另起一行。收工轮的换行由 _render 补。
+            if event.stop_reason != "end_turn":
+                sys.stdout.write("\n")
+                sys.stdout.flush()
         elif isinstance(event, ToolCallStarted):
             # escape：参数是模型给的任意文本，里面一个 [ 就会被 rich 当成标记吃掉。
             console.print(
@@ -93,16 +99,14 @@ def _stream_handler(console: Console) -> EventHandler:
 
 
 def _render(console: Console, result: AgentResult, latency_ms: int) -> None:
-    """收尾：回答 + 账。
+    """收尾：账。
 
-    顺序是刻意的：人先要答案，再关心花了多少钱。轨迹已经不在这里打了——过程
-    在跑的时候就由 `_stream_handler` 一行行画完，重打一遍只会让第 5 步之后的屏幕没法看。
+    最终回答已经由 `TextDelta` 逐字打过（打字机效果），这里不再用 Markdown 重画——
+    重画会重复。只补空行收尾、打账。
     """
-    text = result.last_llm_text.strip()
-    console.print()
-    if text:
-        console.print(Markdown(text))
-    else:
+    console.print()  # 关闭打字机那一行
+    if not result.last_llm_text.strip():
+        # 只有真的一字没流才打这句（比如全程只调工具、没给最终回答）。
         console.print("[dim]（这一轮模型没有给出最终回答）[/]")
 
     console.print()

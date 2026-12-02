@@ -5,7 +5,7 @@
 
 一轮循环只做四件事：
 
-1. 把当前完整对话和工具清单发给模型（`complete`）；
+1. 把当前完整对话和工具清单发给模型（`stream_completion`，逐字吐正文增量）；
 2. 看回来的是不是 `tool_calls`：不是就收工，是就继续；
 3. 把这一轮的调用交给注册表并行执行（`execute_all`）；
 4. 把结果按 `tool_call_id` 配成 `role=tool` 消息追加进对话，回到第 1 步。
@@ -27,13 +27,14 @@ from .events import (
     Event,
     EventHandler,
     StepStarted,
+    TextDelta,
     ToolCallFinished,
     ToolCallStarted,
 )
 from ..llm.base import LLMClient
 from .textutil import flatten_and_clip
 from ..tools.registry import ToolRegistry
-from .types import AgentResult, Message, Usage
+from .types import AgentResult, Completion, Message, ToolDefinition, Usage
 
 log = logging.getLogger("agentlab.loop")
 
@@ -108,7 +109,9 @@ class Agent:
             # 放在之后发，UI 就要等模型回来才知道"刚才在等"——等于没通知。
             _emit(on_event, StepStarted(step=step))
             started = time.perf_counter()
-            completion = await self.client.complete(messages, tools=tools)
+            completion = await self._stream_completion(
+                messages, tools, on_event=on_event, step=step
+            )
             elapsed_ms = int((time.perf_counter() - started) * 1000)
             total_usage = total_usage + completion.usage
             last_reasoning = completion.reasoning
@@ -194,6 +197,29 @@ class Agent:
             messages.extend(Message.from_tool_results(tool_results))
 
         raise StepLimitError(self.max_steps, messages[-1] if messages else None)
+
+    async def _stream_completion(
+        self,
+        messages: Sequence[Message],
+        tools: Sequence[ToolDefinition],
+        *,
+        on_event: EventHandler | None,
+        step: int,
+    ) -> Completion:
+        """流式调一次模型：正文增量边走边交给 on_event，最后返回完整 Completion。
+
+        用 stream_completion() 而非 complete()：真客户端逐字吐，假客户端（只实现 complete）会
+        退化成"只吐一个最终 chunk"，所以这里不需要分支。
+        """
+        completion: Completion | None = None
+        async for chunk in self.client.stream_completion(messages, tools=tools):
+            if chunk.text:
+                _emit(on_event, TextDelta(step=step, text=chunk.text))
+            if chunk.completion is not None:
+                completion = chunk.completion
+        # stream() 契约保证最后必吐一个 completion；assert 只是防实现漏了。
+        assert completion is not None
+        return completion
 
     def _start(self, user_input: str, history: Sequence[Message] = ()) -> list[Message]:
         """组装本轮入场时的消息：历史 + （必要时）system + 本轮 user。

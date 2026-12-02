@@ -21,27 +21,27 @@ anthropic_compat 照样能复用这套名字（`messages_to_anthropic` / `anthro
 因为翻译才是 bug 高发区（arguments 转义、tool_call_id 对不上、content 该是
 null 却给了空串），而纯函数用普通 assert 就能测，不需要模拟网络。
 
-不做的三件事：流式、重试、打印。各有各的去处。
+不做的两件事：重试、打印。各有各的去处。流式在这里（`stream_completion()` + `_StreamAccumulator`）。
 """
 
 from __future__ import annotations
 
 import json
 import os
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 
 import httpx
 
-from agentlab.core.textutil import strip_unencodable
+from agentlab.core.textutil import flatten_and_clip, strip_unencodable
 from agentlab.llm.base import (
     AuthError,
     BadRequestError,
     LLMClient,
     NetworkError,
     ResponseFormatError,
+    StreamChunk,
     error_from_status,
 )
-from agentlab.core.textutil import flatten_and_clip
 from agentlab.core.types import (
     Completion,
     Message,
@@ -66,6 +66,17 @@ _FINISH_REASON: dict[str, StopReason] = {
     "length": "max_tokens",
     "content_filter": "refusal",
 }
+
+
+def _finish_reason_to_stop(finish_reason: str | None, has_call: bool) -> StopReason:
+    """finish_reason → StopReason；查不到就走兜底（有工具调用当 tool_use，否则 end_turn）。
+
+    抽出来是因为流式（stream）和非流式（openai_to_completion）都要用同一个判断，
+    散两处迟早一边改一边没改。
+    """
+    if finish_reason in _FINISH_REASON:
+        return _FINISH_REASON[finish_reason]
+    return "tool_use" if has_call else "end_turn"
 
 
 # ---------------------------------------------------------------------------
@@ -239,15 +250,11 @@ def openai_to_completion(data: dict[str, object], model: str) -> Completion:
                 )
             )
 
-    finish_reason = choice.get("finish_reason")
-    stop_reason: StopReason
-    if isinstance(finish_reason, str) and finish_reason in _FINISH_REASON:
-        stop_reason = _FINISH_REASON[finish_reason]
-    else:
-        # 兜底：有工具调用就当 tool_use，否则当作正常说完。
-        # 只有这个判断是"猜"的，其余都按字段原样走。
-        has_call = any(isinstance(b, ToolCallBlock) for b in blocks)
-        stop_reason = "tool_use" if has_call else "end_turn"
+    finish_reason_value = choice.get("finish_reason")
+    finish_reason = finish_reason_value if isinstance(finish_reason_value, str) else None
+    # 兜底：有工具调用就当 tool_use，否则当作正常说完。只有这个判断是"猜"的。
+    has_call = any(isinstance(b, ToolCallBlock) for b in blocks)
+    stop_reason = _finish_reason_to_stop(finish_reason, has_call)
 
     return Completion(
         message=Message(role="assistant", content=tuple(blocks)),
@@ -256,6 +263,82 @@ def openai_to_completion(data: dict[str, object], model: str) -> Completion:
         model=str(data.get("model") or model),
         reasoning=reasoning,
     )
+
+
+class _StreamAccumulator:
+    """把流式 delta 累积成一份完整消息。
+
+    text / reasoning 是字符串拼接；tool_calls 按 index 累积——`id`、`name` 只在
+    第一块出现，`arguments` 是分片、逐段追加。`finish_reason` 和 `usage` 只在
+    最后一个 chunk 里，不归它管，由调用方在收尾时取。
+    """
+
+    def __init__(self) -> None:
+        self._text = ""
+        self._reasoning = ""
+        self._calls: dict[int, dict[str, str]] = {}
+
+    def add(self, delta: Mapping[str, object]) -> None:
+        """并进来一块 delta。"""
+        content = delta.get("content")
+        if isinstance(content, str):
+            self._text += content
+
+        for key in ("reasoning_content", "reasoning"):
+            value = delta.get(key)
+            if isinstance(value, str):
+                self._reasoning += value
+
+        tool_calls = delta.get("tool_calls")
+        if isinstance(tool_calls, list):
+            for call in tool_calls:
+                self._add_tool_call(call)
+
+    def _add_tool_call(self, call: object) -> None:
+        if not isinstance(call, dict):
+            return
+        index = int(call.get("index") or 0)
+        slot = self._calls.setdefault(index, {"id": "", "name": "", "arguments": ""})
+        call_id = call.get("id")
+        if isinstance(call_id, str) and call_id:
+            slot["id"] = call_id
+        function = call.get("function")
+        if isinstance(function, dict):
+            name = function.get("name")
+            if isinstance(name, str) and name:
+                slot["name"] = name
+            arguments = function.get("arguments")
+            if isinstance(arguments, str):
+                slot["arguments"] += arguments
+
+    def message(self) -> Message:
+        """把累积结果拼成 assistant 消息。"""
+        blocks: list[TextBlock | ToolCallBlock] = []
+        if self._text:
+            blocks.append(TextBlock(strip_unencodable(self._text)))
+        for _, call in sorted(self._calls.items()):
+            blocks.append(
+                ToolCallBlock(
+                    id=strip_unencodable(call["id"]),
+                    name=strip_unencodable(call["name"]),
+                    arguments=strip_unencodable(call["arguments"]) or "{}",
+                )
+            )
+        return Message(role="assistant", content=tuple(blocks))
+
+    @property
+    def reasoning(self) -> str | None:
+        return strip_unencodable(self._reasoning) or None
+
+
+def _sse_payload(line: str) -> str | None:
+    """把一行 SSE 变成 payload 字符串；不是 data 行返回 None。
+
+    httpx 的 aiter_lines 会逐行给，SSE 每行一个事件，格式是 `data: {...}`。
+    """
+    if not line.startswith("data:"):
+        return None
+    return line.removeprefix("data:").strip()
 
 
 # ---------------------------------------------------------------------------
@@ -360,6 +443,103 @@ class OpenAIClient(LLMClient):
             )
 
         return openai_to_completion(data, self._model)
+
+    async def stream_completion(
+        self,
+        messages: Sequence[Message],
+        *,
+        tools: Sequence[ToolDefinition] = (),
+    ) -> AsyncIterator[StreamChunk]:
+        """流式发一轮，逐块吐正文增量，最后吐完整 Completion。
+
+        和 `complete` 的差别只在两处：payload 加 `stream: True` + `stream_options`，
+        以及用 `http.stream(...)` 边读边解析。其余（错误分类、usage、模型名）复用同一套逻辑。
+        """
+        payload: dict[str, object] = {
+            "model": self._model,
+            "messages": messages_to_openai(messages),
+            "stream": True,
+            # 不显式要的话，usage 只在最后 chunk 才给、很多服务默认干脆不给；
+            # 显式 include_usage 保证结尾能算账。
+            "stream_options": {"include_usage": True},
+        }
+        if tools:
+            payload["tools"] = tools_to_openai(tools)
+
+        try:
+            async with self._http.stream(
+                "POST",
+                f"{self._base_url}/chat/completions",
+                json=payload,
+                headers={
+                    "Authorization": f"Bearer {self._api_key}",
+                    "Content-Type": "application/json",
+                },
+            ) as response:
+                if response.status_code != 200:
+                    body = (await response.aread()).decode("utf-8", errors="replace")
+                    raise error_from_status(
+                        response.status_code,
+                        body,
+                        retry_after=_retry_after(response),
+                    )
+
+                accumulator = _StreamAccumulator()
+                finish_reason: str | None = None
+                usage = Usage()
+                model = self._model
+
+                async for line in response.aiter_lines():
+                    payload_text = _sse_payload(line)
+                    if payload_text is None:
+                        continue
+                    if payload_text == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(payload_text)
+                    except ValueError as exc:
+                        raise ResponseFormatError(
+                            f"流式块不是合法 JSON：{flatten_and_clip(payload_text, _PREVIEW_LIMIT)}"
+                        ) from exc
+                    if not isinstance(chunk, dict):
+                        continue
+
+                    model = str(chunk.get("model") or model)
+
+                    choices = chunk.get("choices")
+                    if not isinstance(choices, list) or not choices:
+                        continue
+                    choice = choices[0]
+                    if not isinstance(choice, dict):
+                        continue
+
+                    delta = choice.get("delta")
+                    if isinstance(delta, dict):
+                        accumulator.add(delta)
+                        text = delta.get("content")
+                        if isinstance(text, str) and text:
+                            yield StreamChunk(text=text)
+
+                    finish_reason_value = choice.get("finish_reason")
+                    if isinstance(finish_reason_value, str) and finish_reason_value:
+                        finish_reason = finish_reason_value
+
+                    usage_value = chunk.get("usage")
+                    if isinstance(usage_value, dict):
+                        usage = _openai_to_usage(chunk)
+
+                message = accumulator.message()
+                has_call = any(isinstance(b, ToolCallBlock) for b in message.content)
+                completion = Completion(
+                    message=message,
+                    stop_reason=_finish_reason_to_stop(finish_reason, has_call),
+                    usage=usage,
+                    model=model,
+                    reasoning=accumulator.reasoning,
+                )
+                yield StreamChunk(completion=completion)
+        except httpx.RequestError as exc:
+            raise NetworkError(f"连接 {self._base_url} 失败：{exc}") from exc
 
     async def aclose(self) -> None:
         """释放连接池。只关自己创建的 client，注入的不归我们管。"""
