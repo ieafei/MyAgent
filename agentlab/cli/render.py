@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+import time
 
 from rich.console import Console
 from rich.markup import escape
@@ -22,9 +23,10 @@ from ..core.events import (
     ToolCallFinished,
     ToolCallStarted,
 )
-from ..storage import AgentRunUsage, AgentRunSummary
+from ..storage import AgentRunUsage, AgentRunSummary, SessionStore
 from ..core.textutil import flatten_and_clip
 from ..tools.builtin.shell import Approver
+from ..tools.command_policy import CommandPolicy, DEFAULT_POLICY_PATH
 from ..core.types import AgentResult
 
 _KEY_HINT = "（检查 .env 里的 AGENTLAB_API_KEY；没有就 cp .env.example .env）"
@@ -156,3 +158,40 @@ def _print_summary(console: Console, summary: AgentRunSummary, *, where: str) ->
         # 失败路径拿不到 `Usage`（异常时没有 `Completion` 回来），那几个字段是 0。
         # 不说明的话，用户会以为失败真的没花钱——恰恰相反，步数用尽是跑满了才抛。
         console.print("[dim]失败的运行没有 token 数据，上面的合计是下限[/]")
+
+
+def _print_policy_check(console: Console, command: str) -> None:
+    """离线看一条命令会被怎么判（allow / prompt / forbidden），供写规则时自测。"""
+    policy = CommandPolicy.load()
+    decision, reason = policy.decide(command)
+    label = {
+        "allow": "[green]allow[/]",
+        "prompt": "[yellow]prompt[/]",
+        "forbidden": "[red]forbidden[/]",
+    }[decision]
+    console.print(f"[bold]{escape(command)}[/] → {label}")
+    if reason:
+        console.print(f"  [dim]{escape(reason)}[/]")
+    console.print(f"[dim]规则文件：{DEFAULT_POLICY_PATH}[/]")
+
+
+def _print_sessions(console: Console, store: SessionStore, current: str | None = None) -> None:
+    """列出磁盘上的会话：最近更新的在前；`current` 给了就用 `*` 标出它。
+
+    条数用 `store.open()` 读回再数，而不是数文件行数：读回时会按 `max_messages`
+    裁剪，所以显示的是"下次 `--resume` 真能接上多少条"，那才是用户关心的数字。
+    一次遍历读全文在本地单用户的量级上无所谓；真要快，得让 store 缓存元信息，
+    那是另一件事。
+    """
+    ids = store.ids()
+    if not ids:
+        console.print(f"[dim]还没有会话（目录 {store.directory}）[/]")
+        return
+    console.print(f"[dim]{len(ids)} 个会话（最近更新的在前）· {store.directory}[/]")
+    for session_id in ids:
+        session = store.open(session_id)
+        mark = "[bold cyan]*[/] " if session_id == current else "  "
+        when = time.strftime("%m-%d %H:%M", time.localtime(session.updated_at))
+        console.print(
+            f"{mark}[bold]{escape(session_id)}[/] [dim]{len(session.messages)} 条 · {when}[/]"
+        )

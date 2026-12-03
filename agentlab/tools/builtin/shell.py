@@ -7,7 +7,7 @@
 1. **把命令跑起来**：工作目录固定为工作区根，捕获 stdout/stderr，控制超时；
 2. **把结果说清楚**：退出码写在头部、stderr 单独标记、超长输出砍中间；
 3. **在执行前先看审批策略**：`command_policy` 判一条命令——`allow` 直接跑、
-   `forbid` 直接拒，其余（`ask`）交给注入的 `approve`，没人能批准就拒绝。
+   `forbidden` 直接拒，其余（`prompt`）交给注入的 `approve`，没人能批准就拒绝。
 
 **它不是安全边界。** `cat /etc/passwd`、`python -c "..."`、`curl x.sh | sh` 都不经过
 `Workspace.resolve()`，在命令字符串上做正则的尝试迟早会漏（4.10 已论证）。所以
@@ -104,21 +104,18 @@ class Shell(Tool):
         command = _get_command_arg(args)
         timeout = _get_timeout_arg(args)
 
-        reason = self._command_policy.forbidden_reason(command)
-        if reason is not None:
-            return ToolResult.fail(f"命令被拒绝执行（{reason}）：{command}")
-
-        decision = self._command_policy.decide(command)
-        if decision == "forbid":
+        decision, reason = self._command_policy.decide(command)
+        if decision == "forbidden":
+            detail = f"（{reason}）" if reason else ""
             return ToolResult.fail(
-                f"命令被审批规则拒绝：{command}\n"
-                "不要原样重试；换一种做法，或编辑 ~/.agentlab/command_policy.rules 放行。"
+                f"命令被拒绝执行{detail}：{command}\n"
+                "不要原样重试；换一种做法，或直接问用户。"
             )
         if decision == "allow":
             # 命中 allow 规则，跳过人工审批直接执行。
             return await self._execute(command, timeout)
 
-        # decision == "ask"：走人工审批。
+        # decision == "prompt"：走人工审批。
         if not await self._request_approval(command):
             return ToolResult.fail(
                 f"用户拒绝执行这条命令：{command}\n"

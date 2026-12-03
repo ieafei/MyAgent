@@ -14,7 +14,6 @@ import time
 from typing import NamedTuple
 
 from rich.console import Console
-from rich.markup import escape
 
 from ..core.textutil import strip_unencodable
 from ..llm.base import AuthError, LLMError
@@ -23,7 +22,7 @@ from ..storage import AgentRunUsage, Session, SessionStore
 from ..core.types import AgentResult
 
 from .assemble import _Options, _ask
-from .render import _KEY_HINT, _approval, _render, _stream_handler
+from .render import _KEY_HINT, _approval, _print_sessions, _render, _stream_handler
 
 log = logging.getLogger("agentlab.cli.repl")
 
@@ -178,7 +177,7 @@ def _interactive_loop(
             console.print(f"[dim]已换新会话 {session.id}（上一个留在磁盘上）[/]")
             continue
         if line == ":sessions":
-            _list_sessions(console, store, session.id)
+            _print_sessions(console, store, session.id)
             continue
         if line in {":h", ":help", "?"}:
             console.print(_HELP)
@@ -186,28 +185,6 @@ def _interactive_loop(
 
         # 传的是句柄。失败时 `_run` 不追加任何东西，会话自然停在上一轮。
         _run(console, options, line, session, store)
-
-
-def _list_sessions(console: Console, store: SessionStore, current: str | None = None) -> None:
-    """列出磁盘上的会话：最近更新的在前；`current` 给了就用 `*` 标出它。
-
-    条数用 `store.open()` 读回再数，而不是数文件行数：读回时会按 `max_messages`
-    裁剪，所以显示的是"下次 `--resume` 真能接上多少条"，那才是用户关心的数字。
-    一次遍历读全文在本地单用户的量级上无所谓；真要快，得让 store 缓存元信息，
-    那是另一件事。
-    """
-    ids = store.ids()
-    if not ids:
-        console.print(f"[dim]还没有会话（目录 {store.directory}）[/]")
-        return
-    console.print(f"[dim]{len(ids)} 个会话（最近更新的在前）· {store.directory}[/]")
-    for session_id in ids:
-        session = store.open(session_id)
-        mark = "[bold cyan]*[/] " if session_id == current else "  "
-        when = time.strftime("%m-%d %H:%M", time.localtime(session.updated_at))
-        console.print(
-            f"{mark}[bold]{escape(session_id)}[/] [dim]{len(session.messages)} 条 · {when}[/]"
-        )
 
 
 def _run(

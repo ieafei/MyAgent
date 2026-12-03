@@ -24,8 +24,8 @@ from rich.console import Console
 from ..storage import SessionStore
 
 from .assemble import SYSTEM_PROMPT, _Options, _load_project_instructions
-from .render import _print_session_stats, _print_stats
-from .repl import _clean_input, _interactive_loop, _list_sessions, _resolve_session, _run
+from .render import _print_policy_check, _print_session_stats, _print_sessions, _print_stats
+from .repl import _clean_input, _interactive_loop, _resolve_session, _run
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -67,7 +67,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     # `--list-sessions` 在开会话之前处理：它只是"看看有哪些"，看完就退出，不该顺手
     # 新建一个空会话文件（新会话要等第一轮 save 才落盘，但没必要连对象都造）。
     if args.list_sessions:
-        _list_sessions(console, store)
+        _print_sessions(console, store)
         return 0
     # `--stats` 同理，且它连会话都不需要：用量按运行记，不按进程记。
     # 带 `--session` 时只统计那个会话——用量里 session_id 是一列，不是文件。
@@ -76,6 +76,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             _print_session_stats(console, args.session)
         else:
             _print_stats(console)
+        return 0
+    # `--check-policy` 同样是"看一眼就退出"：写规则时自测，不进入 REPL。
+    if args.check_policy is not None:
+        _print_policy_check(console, args.check_policy)
         return 0
 
     # 单发模式不打印"会话 xxx"这一行：那次跑完就结束，id 对用户没用；接了历史还是要说一声。
@@ -126,6 +130,12 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         "--stats",
         action="store_true",
         help="打印运行用量汇总（次数 / 步数 / token / 缓存命中率）就退出；带 --session 只看该会话",
+    )
+    parser.add_argument(
+        "--check-policy",
+        metavar="COMMAND",
+        default=None,
+        help="离线看一条命令会被怎么判（allow / prompt / forbidden），打印后退出",
     )
     parser.add_argument(
         "--session",
