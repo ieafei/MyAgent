@@ -6,11 +6,13 @@
 
 1. **把命令跑起来**：工作目录固定为工作区根，捕获 stdout/stderr，控制超时；
 2. **把结果说清楚**：退出码写在头部、stderr 单独标记、超长输出砍中间；
-3. **在执行前问一句**：`approve` 由调用方注入，没人能批准就拒绝。
+3. **在执行前先看审批策略**：`command_policy` 判一条命令——`allow` 直接跑、
+   `forbid` 直接拒，其余（`ask`）交给注入的 `approve`，没人能批准就拒绝。
 
 **它不是安全边界。** `cat /etc/passwd`、`python -c "..."`、`curl x.sh | sh` 都不经过
 `Workspace.resolve()`，在命令字符串上做正则的尝试迟早会漏（4.10 已论证）。所以
-`_DENY_PATTERNS` 只收"问都不必问"的几条，作用是省一次对话，不负责拦住有心人。
+内置危险正则只收"问都不必问"的几条，作用是省一次对话，不负责拦住有心人。
+（这些正则现在在 `command_policy.py` 里，不在这里。）
 
 `Tool.tool_timeout_s` 是"这次调用最多占多久"（默认 30 秒），人看命令、想几秒再敲 y
 很容易撞上，所以 `Shell` 覆写成 1 小时；命令本身能跑多久由 `timeout_s` 参数管。
@@ -21,12 +23,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-import re
 import signal
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 
 from agentlab.tools.base import OutputSink, Tool, ToolError, ToolResult, truncate_output
+from agentlab.tools.command_policy import CommandPolicy
 from agentlab.tools.workspace import Workspace
 
 log = logging.getLogger("agentlab.tools")
@@ -49,36 +51,6 @@ Approver = Callable[[str, str], Awaitable[bool]]
 两个参数都是给人看的：终端要原样打印出来，人才能判断。返回值必须 await，因为它
 可能要等键盘输入；实现方要用 `asyncio.to_thread(input)`，不能直接阻塞事件循环。
 """
-
-# 只收"不必问"的模式。命中即拒，不进入审批——这些命令没有"看情况"的余地。
-# 顺序无关，但每条都要窄到不会挡住正常命令（例如 `rm -rf build/` 必须能过）。
-_DENY_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (
-        re.compile(r"(?:^|[;&|]\s*)sudo(?:\s|$)"),
-        "sudo 会提权，超出本 agent 的授权范围",
-    ),
-    (
-        re.compile(r"\brm\b[^;&|]*-[A-Za-z]*r[^;&|]*\s+/(?:\s|$|\*)"),
-        "递归删除根目录",
-    ),
-    (
-        re.compile(r"\bmkfs(?:\.\w+)?\b"),
-        "格式化文件系统",
-    ),
-    (
-        re.compile(r"\bdd\b[^;&|]*\bof=/dev/(?:sd|nvme|hd)"),
-        "直接写块设备",
-    ),
-    (
-        re.compile(r"\b(?:curl|wget)\b[^|]*\|\s*(?:ba)?sh\b"),
-        "下载内容后直接交给 shell 执行",
-    ),
-    (
-        re.compile(r"\bchmod\b[^;&|]*-R[^;&|]*\b777\b[^;&|]*\s+/(?:\s|$)"),
-        "把根目录递归改成 777",
-    ),
-)
-
 
 class Shell(Tool):
     name = "shell"
@@ -121,19 +93,32 @@ class Shell(Tool):
         workspace: Workspace,
         approve: Approver | None = None,
         output_sink: OutputSink | None = None,
+        command_policy: CommandPolicy | None = None,
     ) -> None:
         self._workspace = workspace
         self._approve = approve
         self._output_sink = output_sink
+        self._command_policy = command_policy or CommandPolicy()
 
     async def run(self, args: Mapping[str, object]) -> ToolResult:
         command = _get_command_arg(args)
         timeout = _get_timeout_arg(args)
 
-        reason = _dangerous(command)
+        reason = self._command_policy.forbidden_reason(command)
         if reason is not None:
             return ToolResult.fail(f"命令被拒绝执行（{reason}）：{command}")
 
+        decision = self._command_policy.decide(command)
+        if decision == "forbid":
+            return ToolResult.fail(
+                f"命令被审批规则拒绝：{command}\n"
+                "不要原样重试；换一种做法，或编辑 ~/.agentlab/command_policy.rules 放行。"
+            )
+        if decision == "allow":
+            # 命中 allow 规则，跳过人工审批直接执行。
+            return await self._execute(command, timeout)
+
+        # decision == "ask"：走人工审批。
         if not await self._request_approval(command):
             return ToolResult.fail(
                 f"用户拒绝执行这条命令：{command}\n"
@@ -184,14 +169,6 @@ class Shell(Tool):
         stdout = stdout_bytes.decode("utf-8", errors="replace")
         stderr = stderr_bytes.decode("utf-8", errors="replace")
         return _format_result(code, stdout, stderr, self._output_sink, self.name)
-
-
-def _dangerous(command: str) -> str | None:
-    """命中"问都不必问"的模式就返回原因，否则 None。"""
-    for pattern, reason in _DENY_PATTERNS:
-        if pattern.search(command):
-            return reason
-    return None
 
 
 async def _terminate(sub_process: asyncio.subprocess.Process) -> None:
@@ -270,14 +247,16 @@ def make_shell_tool(
     root: str | Path = ".",
     approve: Approver | None = None,
     output_sink: OutputSink | None = None,
+    command_policy: CommandPolicy | None = None,
 ) -> Shell:
     """建一个绑定工作区根与审批回调的 shell 工具。
 
     调用方不传 approve 时工具仍然可用，但每条命令都会被拒绝——这是有意的默认值：
     库不该在"没人看着"的时候静默执行任意命令。传 `output_sink` 才会把超长输出留一份副本
     （见 `tools/base.py` 的 `truncate_output`），不传就还是砍完即弃。
+    传 `command_policy` 才有审批规则（allow 直接跑 / forbid 直接拒），不传则每条都问。
     """
-    return Shell(Workspace(root), approve, output_sink)
+    return Shell(Workspace(root), approve, output_sink, command_policy)
 
 
 __all__ = [

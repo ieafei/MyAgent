@@ -20,6 +20,7 @@ from ..storage import OutputArchive
 from ..tools.builtin.fetch import make_fetch_tool
 from ..tools.builtin.fs import make_file_tools
 from ..tools.builtin.shell import Approver, make_shell_tool
+from ..tools.command_policy import CommandPolicy
 from ..tools.registry import ToolRegistry
 from ..core.types import AgentResult, Message
 
@@ -38,6 +39,22 @@ SYSTEM_PROMPT = """你是运行在用户本机终端里的 agent，工作区根�
 
 只做用户要求的事：**不要顺手新建记忆、笔记、TODO 这类文件**，也不要改与任务无关的文件。
 真要落盘，先问一句。"""
+
+
+def _load_project_instructions(root: Path) -> str:
+    """读项目级指令：`<root>/AGENTS.md`，再叠加 `<root>/AGENTS.override.md`（个人覆盖）。
+
+    两个都没有就返回空串，调用方不用判 None。override 放后面：同名约定由后者覆盖，
+    它是「只对我这台机器生效、不进 git」的个人规则，所以不进版本库。
+    """
+    parts: list[str] = []
+    for filename in ("AGENTS.md", "AGENTS.override.md"):
+        path = root / filename
+        if path.is_file():
+            content = path.read_text(encoding="utf-8", errors="replace").strip()
+            if content:
+                parts.append(content)
+    return "\n\n".join(parts)
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,8 +89,12 @@ async def _ask(
     for tool in make_file_tools(options.root):
         tool_registry.register(tool)
     tool_registry.register(make_fetch_tool(output_archive))
+    # 审批规则每 run 重新读一次：文件很小，换来"随手改了 rules 不用重启进程"。
+    command_policy = CommandPolicy.load()
     # approve 只透传，不看内容：`_ask` 的职责是"跑任务"，不该知道终端长什么样。
-    tool_registry.register(make_shell_tool(options.root, approve, output_archive))
+    tool_registry.register(
+        make_shell_tool(options.root, approve, output_archive, command_policy)
+    )
     agent = Agent(
         client=client,
         registry=tool_registry,

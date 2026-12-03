@@ -23,7 +23,7 @@ from rich.console import Console
 
 from ..storage import SessionStore
 
-from .assemble import SYSTEM_PROMPT, _Options
+from .assemble import SYSTEM_PROMPT, _Options, _load_project_instructions
 from .render import _print_session_stats, _print_stats
 from .repl import _clean_input, _interactive_loop, _list_sessions, _resolve_session, _run
 
@@ -42,10 +42,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
 
     console = Console()
+    # 不改进程 cwd：用户在哪个目录敲命令，和 agent 被授权动哪个目录，是两件事。
+    root = Path(args.root).expanduser().resolve()
+    # 系统提示词分两层：通用规则（写死，所有项目一致）+ 项目级指令（AGENTS.md 动态读）。
+    # 即使 --system 覆盖了通用规则，项目指令也照样追加——它描述的是"这个项目怎么干活"。
+    base_system = args.system or SYSTEM_PROMPT.format(root=root)
+    project_instructions = _load_project_instructions(root)
     options = _Options(
-        # 不改进程 cwd：用户在哪个目录敲命令，和 agent 被授权动哪个目录，是两件事。
-        root=Path(args.root).expanduser().resolve(),
-        system=args.system or SYSTEM_PROMPT.format(root=Path(args.root).expanduser().resolve()),
+        root=root,
+        system=(
+            f"{base_system}\n\n{project_instructions}"
+            if project_instructions
+            else base_system
+        ),
         max_steps=args.max_steps,
         model=args.model,
     )
