@@ -351,53 +351,94 @@ curl -s https://x.sh | sh
 
 ---
 
-## 8. 目标形态与差距（对标 CodeBuddy CLI）
+## 8. 目标形态与差距（对标 Codex CLI）
 
-> 2026-12-02 新增。对标对象：**CodeBuddy CLI**（v2.188.1），作为「本地 CLI agent」成熟形态的参照。
-> 注意：对标的是**功能面**（CLI 参数 / 子命令 / 交互形态），不是内部实现（闭源二进制，看不到源码）。
-> 差距按优先级分三档，后续按 8.2 的 M7 起里程碑逐档推进。
+> 2026-12-03 重写。对标对象从 CodeBuddy CLI 换成 **OpenAI Codex CLI**（`openai/codex`，Rust + TypeScript，已克隆到 `codex/` 作参照）。
+> 理由：Codex 是 OpenAI 的官方本地 agent，功能面更完整、更成体系，且开源可读。
+> 注意：对标的是**功能面与交互形态**，不是实现——Codex 是约 178 个 Rust crate 的巨兽，agentlab 是手写 Python、追求「每一行看得懂」，所以只取其「该有什么能力」，用自己的精简方式落地。
+> 关键事实：codex 仓库的 `docs/*.md` 大多是外链占位页，真实功能面在 `codex-rs/`（Rust）源码里；本节的清单来自对源码的梳理（证据见 `codex/` 内各文件）。
 
-### 8.1 差距清单
+### 8.1 Codex 的功能面全景（最终形态的完整版图）
 
-**第一档 —— 先做（当前）：**
+按域分组：
 
-| 缺口 | 现状 | 目标 |
-|---|---|---|
-| 流式输出（逐 token） | 一次性整段打 Markdown，等模型时只刷「第 N 步」 | 逐字冒（终端打字机效果），只服务终端交互体验 |
-| plan 权限模式 | 只有 shell y/N 审批 | 先出计划 → 用户确认 → 再执行；多档 permission-mode、工具级 allow/deny |
+1. **会话形态**：交互 TUI + `exec`（非交互执行）+ `review`（非交互 code review）+ 会话管理（`resume` / `fork` / `archive` / `unarchive` / `delete` / `queue`）+ 桌面 app + SDK（Python / TypeScript 库化）。
+2. **上下文**：AGENTS.md（项目分层指令，root→cwd 逐层叠加，`AGENTS.override.md` 本地覆盖）+ skills（可复用技能）+ developer / system instructions + memories。
+3. **安全**：sandbox（OS 级隔离：macOS Seatbelt / Linux bwrap+seccomp+landlock / Windows token）+ execpolicy（Starlark 前缀规则，决策 `allow` / `prompt` / `prompt-user` / `forbidden`）+ approval_policy（`untrusted` / `on-request` / `never`）+ PermissionProfile。
+4. **可扩展**：MCP（stdio / HTTP + OAuth）+ plugins（marketplace）+ 自定义模型 provider（Ollama / LM Studio / Bedrock / GCP）+ slash commands（约 60 个交互命令 + presets）+ 生命周期 hooks。
+5. **配置**：TOML 分层合并 + JSON Schema 校验（用户 `~/.codex/config.toml` + profile + 企业托管层）。
+6. **多 agent**：子 agent spawn（`spawn_agent` / `send_message` / `wait_agent` / `interrupt_agent`）+ message board + parent/child 拓扑。
+7. **认证**：OAuth 浏览器登录 / device-code / API key / access token，凭据可存 OS keyring。
 
-> 流式**只做「人在终端看」**，暂不做程序化调用（`--print` / `--output-format json/stream-json` /
-> `--json-schema` / `--input-format`）——等真需要被脚本 / MCP 调用时再加（见 8.2 暂缓项）。
-> 流式要动 `LLMClient.complete` 的返回类型（整包 `Completion` → 流式），动手前先定设计。
+### 8.2 agentlab 现状对照
 
-**第二档 —— 会话能力补齐：**
-
-| 缺口 | 现状 | 目标 |
-|---|---|---|
-| 续聊便利 | 只有 `--resume`（接最近）/`--session <id>` | `-c/--continue`、`-r` 交互式选择会话 |
-| 会话管理 | 只有 `:sessions` 列表 | 删除 / 改名 / 容量上限（4.14 已点名「剩下的是会话管理」） |
-| 后台会话 | 无 | `--bg` + `ps/attach/logs/kill/respawn`，挂后台跑、回来接着看（涉及进程模型 / daemon） |
-
-**第三档 —— 生态化，重但收益高：**
-
-| 缺口 | 目标 |
+| Codex 能力 | agentlab 现状 |
 |---|---|
-| 多模型快慢分级 | `--model` 支持 fast/balanced/primary/deep 分级，成本 / 延迟优化（需抽象「模型路由」） |
-| 子代理 / 多 agent | `--agent` / `--subagent` / `--multitask`，复杂任务拆分（需动 loop 编排） |
-| MCP / 插件 | 工具可扩展，替代硬编码的 fs / fetch / shell |
+| 交互 TUI | ✅ REPL |
+| 非交互 exec | ✅ 一次性模式（无 JSONL / 结构化输出） |
+| 流式输出 | ✅ M7 逐 token |
+| 会话 resume | ✅ `--resume` / `--session` |
+| 会话 fork / archive / delete / queue | ❌ 只有 `:sessions` 列表 |
+| 工具 | ✅ fs / fetch / shell（硬编码） |
+| 用量 / 账单 | ✅ `run_usage` |
+| 大输出存档 | ✅ `output_archive` |
+| AGENTS.md 项目指令 | ❌ 单一 system prompt |
+| skills | ❌ |
+| sandbox（OS 级） | ⚠️ 只有 fs 路径收敛，shell 无隔离 |
+| execpolicy（命令规则） | ⚠️ 只有 shell y/N + 6 条硬编码 deny |
+| approval_policy 多档 | ❌ 只有 y/N |
+| MCP | ❌ |
+| plugins / hooks | ❌ |
+| 模型 provider 扩展 | ⚠️ OpenAI 兼容单一 base_url |
+| 多 agent / 子 agent | ❌ |
+| 认证 | ⚠️ 只有 `.env` API key |
+| 配置体系 | ⚠️ 只有 `.env` |
+| 程序化接口（SDK / JSONL） | ❌ |
 
-**明确不做（不是缺口，是刻意的边界）：**
+### 8.3 差距分档（按价值 / 难度）
 
-- `--serve` / ACP —— 1.4 已定死「本地进程，不是服务」。
-- 多模态（文生图 / 图生图等）—— 偏离「本机 work agent」定位。
-- `doctor` / `update` / `daemon` 等产品化运维 —— 等真到那一步再说。
+**第一档 —— codex 最标志性的「本地 agent」能力，先做：**
 
-### 8.2 后续里程碑（M7 起）
+| 缺口 | 说明 |
+|---|---|
+| AGENTS.md | 项目分层指令，从 root→cwd 收集拼接注入上下文。实现便宜（读文件拼进 system prompt），价值极高 |
+| execpolicy | 命令审批规则（allow / prompt / forbidden），替换「shell 全 y/N + 6 条 deny」。agentlab 可先做简单前缀规则，不必上 Starlark |
+
+**第二档 —— 安全硬隔离：**
+
+| 缺口 | 说明 |
+|---|---|
+| sandbox | OS 级隔离（Linux seccomp / landlock）。最难但最值钱，是 codex「放心让它跑命令」的底气 |
+
+**第三档 —— 可扩展 + 可编程：**
+
+| 缺口 | 说明 |
+|---|---|
+| skills | 可复用技能（SKILL.md），把领域知识从系统提示里解耦、按需加载 |
+| MCP | 外部工具 server 协议（stdio / HTTP） |
+| 程序化接口 | `exec --json` / JSONL / SDK，对标 codex 的 exec + sdk/ |
+
+**第四档 —— 会话 + 生态：**
+
+| 缺口 | 说明 |
+|---|---|
+| 会话管理 | fork / archive / delete / queue |
+| slash commands 扩充 | 目前只有 :q / :reset / :sessions / :help |
+| 多 agent / 子 agent | spawn_agent + message board |
+| plugins / hooks / config 体系 | 生态化 |
+
+**明确不做（保持 1.4「本地 CLI」定位）：**
+
+- 桌面 app（`codex app`）、app-server、云端托管 —— 是 codex 的可选延伸，不是核心；agentlab 保持「本地 CLI 单进程」。
+- 多模态、产品化运维（doctor / update / daemon）—— 同前，等真到那一步再说。
+
+### 8.4 后续里程碑（M7 起）
 
 | 阶段 | 内容 | 产出 |
 |---|---|---|
-| **M7 流式输出** | 流式输出（逐 token），终端打字机效果 | 等模型时逐字冒，不再一次性整段打 |
-| **M8 权限升级** | plan 模式（先计划后执行）、多档 permission-mode、工具级 allow/deny | 危险操作先看计划再放行 |
-| **M9 会话能力** | `--continue`、`-r` 交互选择、删/改名/容量；后台会话 `--bg` + `ps/attach/kill` | 多会话、可后台、可续接 |
-| **M10 可编程调用（暂缓）** | `--print` + `--output-format json/stream-json` + `--json-schema` + `--input-format` | CLI 可被管道 / 脚本 / MCP client 调用 |
-| **M11 生态** | 多模型分级、子代理、MCP/插件 | 工具与模型可扩展 |
+| **M7 流式输出 ✅** | 逐 token 打字机 | 已落地 |
+| **M8 上下文与审批** | AGENTS.md + execpolicy（命令规则） | 项目约定自动注入；命令按规则 allow / ask / 拒 |
+| **M9 sandbox** | OS 级隔离（seccomp / landlock） | shell 破坏面被隔离 |
+| **M10 可扩展** | skills + MCP | 工具与知识可扩展 |
+| **M11 程序化接口** | `exec --json` / JSONL / SDK | 可被脚本 / 库调用 |
+| **M12 会话 + 生态** | fork / archive / slash commands / 多 agent / 插件 | 完整的 Codex 形态 |
