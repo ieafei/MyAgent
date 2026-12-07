@@ -382,10 +382,10 @@ curl -s https://x.sh | sh
 | 工具 | ✅ fs / fetch / shell（硬编码） |
 | 用量 / 账单 | ✅ `run_usage` |
 | 大输出存档 | ✅ `output_archive` |
-| AGENTS.md 项目指令 | ❌ 单一 system prompt |
+| AGENTS.md 项目指令 | ✅ M8 已落地（AGENTS.md + AGENTS.override.md） |
 | skills | ❌ |
-| sandbox（OS 级） | ⚠️ 只有 fs 路径收敛，shell 无隔离 |
-| execpolicy（命令规则） | ⚠️ 只有 shell y/N + 6 条硬编码 deny |
+| sandbox（OS 级） | ✅ M9 已落地（bwrap 三档）；网络 opt-in 未做（见 8.5） |
+| execpolicy（命令规则） | ✅ M8 已落地（command_policy：allow/prompt/forbidden + 自检 + --check-policy） |
 | approval_policy 多档 | ❌ 只有 y/N |
 | MCP | ❌ |
 | plugins / hooks | ❌ |
@@ -437,8 +437,19 @@ curl -s https://x.sh | sh
 | 阶段 | 内容 | 产出 |
 |---|---|---|
 | **M7 流式输出 ✅** | 逐 token 打字机 | 已落地 |
-| **M8 上下文与审批** | AGENTS.md + execpolicy（命令规则） | 项目约定自动注入；命令按规则 allow / ask / 拒 |
-| **M9 sandbox** | OS 级隔离（seccomp / landlock） | shell 破坏面被隔离 |
+| **M8 上下文与审批 ✅** | AGENTS.md + command_policy（对齐 codex：allow/prompt/forbidden + 自检 + --check-policy） | 已落地 |
+| **M9 sandbox ✅** | bwrap 三档（read-only / workspace-write / danger-full-access） | 已落地；联网 opt-in 未做（见 8.5） |
 | **M10 可扩展** | skills + MCP | 工具与知识可扩展 |
 | **M11 程序化接口** | `exec --json` / JSONL / SDK | 可被脚本 / 库调用 |
 | **M12 会话 + 生态** | fork / archive / slash commands / 多 agent / 插件 | 完整的 Codex 形态 |
+
+### 8.5 已实现功能的已知缺陷（后续统一迭代）
+
+| 缺陷 | 现状 | 正解（codex） |
+|---|---|---|
+| shell 沙箱断网无 opt-in | 沙箱一刀切断网，联网命令「弹了审批也必失败」，没有受控网络通道 | managed network：受控代理按需放行网络访问 |
+| fetch 无 network policy | fetch 可 GET 任意 http/https URL，无域名白/黑名单（SSRF 类风险） | network-policy：域名 / 协议级别限制 |
+| 沙箱未做 seccomp / landlock | 只有 bwrap（mount + user + network namespace），无 syscall 过滤 | seccomp + landlock 纵深防御 |
+| 沙箱不挡「读」敏感路径 | `--ro-bind / /` 只挡写不挡读，命令能读 `~/.ssh`、`/etc/passwd` 等 | deny_read_paths（`~/.ssh`、`~/.aws`、密钥目录） |
+
+> 这三条是 M9 的「完成但不够好」部分，不影响使用、不阻塞后续里程碑，等 M10–M12 推完后统一迭代。
