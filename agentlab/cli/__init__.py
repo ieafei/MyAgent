@@ -26,6 +26,7 @@ from ..storage import SessionStore
 
 from .assemble import SYSTEM_PROMPT, _Options, _load_project_instructions
 from .render import _print_policy_check, _print_session_stats, _print_sessions, _print_stats
+from .skills import format_skills_catalog, load_skills
 from ..tools.sandbox import SandboxMode
 from .repl import _clean_input, _interactive_loop, _resolve_session, _run
 
@@ -49,16 +50,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     # 系统提示词分两层：通用规则（写死，所有项目一致）+ 项目级指令（AGENTS.md 动态读）。
     # 即使 --system 覆盖了通用规则，项目指令也照样追加——它描述的是"这个项目怎么干活"。
     base_system = args.system or SYSTEM_PROMPT.format(root=root)
+    # 系统提示词分三层拼起来：通用规则（写死）+ 项目指令（AGENTS.md）+ 技能目录（skills）。
+    # 即使 --system 覆盖了通用规则，后两层也照样追加——它们描述的是"这个项目怎么干活"。
+    system_sections = [base_system]
     project_instructions = _load_project_instructions(root)
+    if project_instructions:
+        system_sections.append(project_instructions)
+    skills_catalog = format_skills_catalog(load_skills(root))
+    if skills_catalog:
+        system_sections.append(skills_catalog)
     # argparse 的 choices 已把 args.sandbox 限制在三个合法值里，cast 只是告诉类型检查器。
     sandbox_mode = cast(SandboxMode, args.sandbox)
     options = _Options(
         root=root,
-        system=(
-            f"{base_system}\n\n{project_instructions}"
-            if project_instructions
-            else base_system
-        ),
+        system="\n\n".join(system_sections),
         max_steps=args.max_steps,
         model=args.model,
         sandbox_mode=sandbox_mode,

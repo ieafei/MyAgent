@@ -439,7 +439,7 @@ curl -s https://x.sh | sh
 | **M7 流式输出 ✅** | 逐 token 打字机 | 已落地 |
 | **M8 上下文与审批 ✅** | AGENTS.md + command_policy（对齐 codex：allow/prompt/forbidden + 自检 + --check-policy） | 已落地 |
 | **M9 sandbox ✅** | bwrap 三档（read-only / workspace-write / danger-full-access） | 已落地；联网 opt-in 未做（见 8.5） |
-| **M10 可扩展** | skills + MCP | 工具与知识可扩展 |
+| **M10 可扩展（skills ✅ / MCP ⬜）** | skills 已落地（.agentlab/skills + 三级披露）；MCP 待做 | 工具与知识可扩展 |
 | **M11 程序化接口** | `exec --json` / JSONL / SDK | 可被脚本 / 库调用 |
 | **M12 会话 + 生态** | fork / archive / slash commands / 多 agent / 插件 | 完整的 Codex 形态 |
 
