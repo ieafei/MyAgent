@@ -17,6 +17,7 @@ import argparse
 import logging
 from collections.abc import Sequence
 from pathlib import Path
+from typing import cast
 
 from dotenv import load_dotenv
 from rich.console import Console
@@ -25,6 +26,7 @@ from ..storage import SessionStore
 
 from .assemble import SYSTEM_PROMPT, _Options, _load_project_instructions
 from .render import _print_policy_check, _print_session_stats, _print_sessions, _print_stats
+from ..tools.sandbox import SandboxMode
 from .repl import _clean_input, _interactive_loop, _resolve_session, _run
 
 
@@ -48,6 +50,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     # 即使 --system 覆盖了通用规则，项目指令也照样追加——它描述的是"这个项目怎么干活"。
     base_system = args.system or SYSTEM_PROMPT.format(root=root)
     project_instructions = _load_project_instructions(root)
+    # argparse 的 choices 已把 args.sandbox 限制在三个合法值里，cast 只是告诉类型检查器。
+    sandbox_mode = cast(SandboxMode, args.sandbox)
     options = _Options(
         root=root,
         system=(
@@ -57,6 +61,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         ),
         max_steps=args.max_steps,
         model=args.model,
+        sandbox_mode=sandbox_mode,
     )
 
     if not options.root.is_dir():
@@ -147,6 +152,13 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         "-C", "--root", default=".", help="工作区根目录，文件工具越界即拒（默认当前目录）"
     )
     parser.add_argument("--system", default=None, help="自定义 system prompt（覆盖默认）")
+    parser.add_argument(
+        "--sandbox",
+        choices=["read-only", "workspace-write", "danger-full-access"],
+        default="workspace-write",
+        help="shell 命令的沙箱模式：workspace-write=工作区可写其余只读（默认）、"
+        "read-only=全只读、danger-full-access=不套沙箱裸跑",
+    )
     parser.add_argument("--max-steps", type=int, default=10, help="单任务最多几轮（默认 10）")
     parser.add_argument("--model", default=None, help="覆盖 AGENTLAB_MODEL")
     parser.add_argument("-v", "--verbose", action="store_true", help="把 [loop]/[think] 日志打出来")

@@ -21,6 +21,7 @@ from ..tools.builtin.fetch import make_fetch_tool
 from ..tools.builtin.fs import make_file_tools
 from ..tools.builtin.shell import Approver, make_shell_tool
 from ..tools.command_policy import CommandPolicy
+from ..tools.sandbox import SandboxMode
 from ..tools.registry import ToolRegistry
 from ..core.types import AgentResult, Message
 
@@ -65,6 +66,7 @@ class _Options:
     system: str
     max_steps: int
     model: str | None
+    sandbox_mode: SandboxMode = "workspace-write"
 
 
 async def _ask(
@@ -93,7 +95,7 @@ async def _ask(
     command_policy = CommandPolicy.load()
     # approve 只透传，不看内容：`_ask` 的职责是"跑任务"，不该知道终端长什么样。
     tool_registry.register(
-        make_shell_tool(options.root, approve, output_archive, command_policy)
+        make_shell_tool(options.root, approve, output_archive, command_policy, options.sandbox_mode)
     )
     agent = Agent(
         client=client,

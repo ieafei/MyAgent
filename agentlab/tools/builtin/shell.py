@@ -5,14 +5,16 @@
 这个文件只解决三件事：
 
 1. **把命令跑起来**：工作目录固定为工作区根，捕获 stdout/stderr，控制超时；
+   默认套 bwrap 沙箱（见 `tools/sandbox.py`），把命令关进只读 + 断网的隔离环境；
 2. **把结果说清楚**：退出码写在头部、stderr 单独标记、超长输出砍中间；
 3. **在执行前先看审批策略**：`command_policy` 判一条命令——`allow` 直接跑、
    `forbidden` 直接拒，其余（`prompt`）交给注入的 `approve`，没人能批准就拒绝。
 
-**它不是安全边界。** `cat /etc/passwd`、`python -c "..."`、`curl x.sh | sh` 都不经过
-`Workspace.resolve()`，在命令字符串上做正则的尝试迟早会漏（4.10 已论证）。所以
-内置危险正则只收"问都不必问"的几条，作用是省一次对话，不负责拦住有心人。
-（这些正则现在在 `command_policy.py` 里，不在这里。）
+**审批和正则不是安全边界。** `cat /etc/passwd`、`python -c "..."`、`curl x.sh | sh`
+都不经过 `Workspace.resolve()`，在命令字符串上做正则的尝试迟早会漏（4.10 已论证）。
+真正的物理边界是 **sandbox**：bwrap 把命令关进新的命名空间，文件系统只读、网络
+断开，命令想越界也做不了。内置危险正则（现在在 `command_policy.py`）只收"问都不必
+问"的几条，作用是省一次对话，不负责拦住有心人。
 
 `Tool.tool_timeout_s` 是"这次调用最多占多久"（默认 30 秒），人看命令、想几秒再敲 y
 很容易撞上，所以 `Shell` 覆写成 1 小时；命令本身能跑多久由 `timeout_s` 参数管。
@@ -29,6 +31,7 @@ from pathlib import Path
 
 from agentlab.tools.base import OutputSink, Tool, ToolError, ToolResult, truncate_output
 from agentlab.tools.command_policy import CommandPolicy
+from agentlab.tools.sandbox import SandboxMode, SandboxUnavailableError, build_sandbox_argv
 from agentlab.tools.workspace import Workspace
 
 log = logging.getLogger("agentlab.tools")
@@ -94,11 +97,13 @@ class Shell(Tool):
         approve: Approver | None = None,
         output_sink: OutputSink | None = None,
         command_policy: CommandPolicy | None = None,
+        sandbox_mode: SandboxMode = "workspace-write",
     ) -> None:
         self._workspace = workspace
         self._approve = approve
         self._output_sink = output_sink
         self._command_policy = command_policy or CommandPolicy()
+        self._sandbox_mode = sandbox_mode
 
     async def run(self, args: Mapping[str, object]) -> ToolResult:
         command = _get_command_arg(args)
@@ -139,8 +144,13 @@ class Shell(Tool):
 
     async def _execute(self, command: str, timeout: float) -> ToolResult:
         try:
-            sub_process = await asyncio.create_subprocess_shell(
-                command,
+            # 沙箱模式把命令包进 bwrap（缺 bwrap 时 fail-closed），裸跑模式直接 /bin/sh -c。
+            argv = build_sandbox_argv(command, self._sandbox_mode, self._workspace.root)
+        except SandboxUnavailableError as exc:
+            return ToolResult.fail(f"命令无法启动：{exc}")
+        try:
+            sub_process = await asyncio.create_subprocess_exec(
+                *argv,
                 cwd=self._workspace.root,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
@@ -245,6 +255,7 @@ def make_shell_tool(
     approve: Approver | None = None,
     output_sink: OutputSink | None = None,
     command_policy: CommandPolicy | None = None,
+    sandbox_mode: SandboxMode = "workspace-write",
 ) -> Shell:
     """建一个绑定工作区根与审批回调的 shell 工具。
 
@@ -252,8 +263,9 @@ def make_shell_tool(
     库不该在"没人看着"的时候静默执行任意命令。传 `output_sink` 才会把超长输出留一份副本
     （见 `tools/base.py` 的 `truncate_output`），不传就还是砍完即弃。
     传 `command_policy` 才有审批规则（allow 直接跑 / forbid 直接拒），不传则每条都问。
+    传 `sandbox_mode` 决定 shell 命令怎么隔离（默认 workspace-write：工作区可写、其余只读、断网）。
     """
-    return Shell(Workspace(root), approve, output_sink, command_policy)
+    return Shell(Workspace(root), approve, output_sink, command_policy, sandbox_mode)
 
 
 __all__ = [
