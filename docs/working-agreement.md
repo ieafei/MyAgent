@@ -3,7 +3,7 @@
 > 记录"怎么跟我一起写这个项目"，不是技术设计。
 > 技术上的取舍见 [goal-and-design.md](goal-and-design.md)，进度见 [progress.md](progress.md)。
 >
-> 最后更新：2026-12-02
+> 最后更新：2026-12-08
 
 ---
 
@@ -138,3 +138,10 @@
 7. **文件名 / 模块名同样要自明，宁长勿短**：`spill.py`（读者要问"溢出什么？"）改成
    `output_archive.py`；`ledger.py`（"谁的用量？"）改成 `run_usage.py`。文件名跟着包里
    最核心的类走（snake_case 的类名），不要为了短只留一个单字。
+8. **函数名必须以动词开头（动词 + 对象），不允许裸名词**（2026-12-08，MCP 模块 review）：
+   `_request`（"请求消息"是名词，读起来像数据不像动作）→ `_build_request`；
+   `_jsonrpc_error` → `_make_tool_error`。谓词用 `is_` / `has_` 前缀（`_is_response`
+   合法）；`session.request()` 是动作（发出请求），合法。**字段 / 容器名同样要点明
+   角色**：`_pending`（光秃秃，不知道是什么）→ `_pending_requests`（request_id →
+   在途请求的映射）；`request_method` → `method_name`（它指调 server 的哪个 JSON-RPC
+   方法，不修饰"请求"）。

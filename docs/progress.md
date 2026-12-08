@@ -1,6 +1,6 @@
 # MyAgent · 当前进展
 
-> 最后更新：2026-12-02
+> 最后更新：2026-12-08
 > 文档目的：记录"现在到哪一步了"，方便随时中断、随时接上。
 >
 > **2026-12-02 重命名说明**：本日志写作时还是扁平目录，之后做了一轮目录/命名重构，下文旧名按此映射：
@@ -15,15 +15,15 @@
 
 | 项 | 值 |
 |---|---|
-| 当前阶段 | **M5 已完成；最终目标已调整为「本地通用 work agent」，不只写代码**（见 goal-and-design 1.1 / 1.4）：形态是 CLI 单进程一个 REPL、会话归 session 层、`Agent` 每次 run 重建（4.14）、危险动作当场审批。**Web 壳（`main.py` + `frontend/` + `serve.sh`）已删除**，CLI 是唯一对外形态。已落地：M3 主循环 ✅、M4 `session.py` ✅ / `context.py` ✅ / **`cli.py` ✅（3.15）**；权限层已整个撤掉（`policy.py` → `PathRules` → 无，见 3.14），`.env` / `log/` 目前不设防，等 `shell` 的审批回路一起重新设计；M4 ✅（`on_event` 边跑边说，见变更记录）、**M5 `shell` ✅ + 审批回路 ✅（3.16）、`fetch` ✅（3.17）**；多根授权工作区（`--allow`）实现并验证后**整体回滚**（判定收益不抵概念成本，见变更记录），M5 就此收官；**M6 进行中**：`session.py` 已改成 JSONL 落盘（3.18），`cli.py` 已接线 `--resume` / `--session` / `:sessions`（3.19），剩下测试与可观测性。SSE 不做 |
-| 已完成文件 | `agentlab/` 下 20 个（`__init__`、`types`、`events`、`encodable`、`loop`、`session`、`context`、`cli`、`ledger`、`llm/` 3 个、`tools/` 4 个、`tools/builtin/` 4 个）；`agentlab` 命令由 `pyproject.toml` 的 console script 提供 |
-| 可运行能力 | **`agentlab` 命令可用**（3.15）：不带参数进 REPL（历史落盘到 `~/.agentlab/sessions/`，`:q` 之后 `--resume` 能接上；`:sessions` 列出已有会话），带一句话跑完也落盘。5 个 fs 工具 + 1 个 shell 挂在 `-C/--root` 指定的根（默认 cwd），fs 越界路径由 `Workspace.resolve()` 拦下。渲染是"过程事件流 + 回答 + 账"：跑的时候就在刷（每步一行、每个工具两行：参数 / 结果字符数），结束时打 Markdown 回答和一行账（步数 / in / out / 缓存 / 耗时）；逐 token 流式不做。错误在 `_run` 里消化成人话：`StepLimitError`、`AuthError`、其他 `LLMError` 各一条，REPL 不退出。库内能力：工具并行执行、结果回填、再问一轮、读错路径会自己改用 `list_files`、`session.py` 按 `session_id` 续聊、`context.py` 按预算压历史。**shell 已可用**（3.16）：命令在工作区根执行，执行前把完整命令打出来问 y/N；非交互输入与无审批回调一律拒绝；超时杀整个进程组；`rm -rf /`、`sudo`、`curl \| sh` 等 6 条模式直接拒。文件工具仍无权限层：`.env`、`log/` 能读能搜（3.14），但 shell 会先问人。**fetch 已可用**（3.17）：只发 GET、每次新建连接不带任何凭据、只放 http/https；先限 512 KB 字节再限 12k 字符；二进制只回类型与大小 |
-| 测试 | 无 pytest 用例（4 个集成测试已按决定删除）；验证方式：纯逻辑文件用 `/tmp` 脚本贴真实输出，端到端用 `agentlab "..."` 真跑一条任务并贴输出 |
-| 代码规模 | 源码约 4503 行（types 278 / events 134 / encodable 33 / llm 599 / tools 615 / builtin 988 / loop 246 / session 307 / context 162 / cli 720 / ledger 342 / spill 72 / 包入口 7，含注释与 docstring） |
-| 运行环境 | WSL2 Ubuntu 24.04 · Python 3.14.4 · uv 0.13.9 · venv |
+| 当前阶段 | **M10 进行中**：M1–M9 全部完成，M10 的 **skills 已落地**（3.29）与 **MCP 客户端已落地**（3.30，2026-12-08：`mcp_client.py`，JSON-RPC 配对 + stdio / HTTP 双 transport），**MCP 编排层与 CLI 接线待做**；M11（程序化接口）、M12（会话 + 生态）排队。最终形态对标 **Codex CLI 的功能面**（goal-and-design 第 8 节：交互 TUI / exec / 会话管理 / AGENTS.md / skills / sandbox / execpolicy / MCP / 多 agent……），实现走自己的精简路线。已落地：M7 流式 ✅（3.26）、M8 AGENTS.md + command_policy ✅（3.27）、M9 sandbox ✅（3.28）、M10 skills ✅（3.29）。shell 命令现在是「策略判定 → 人工审批 → bwrap 沙箱」三层：`command_policy` 先判（allow 免审 / forbidden 直拒），中间档才问人，放行后套 bwrap 物理隔离 |
+| 已完成文件 | `agentlab/` 下 32 个 py（`core/` 6、`llm/` 3、`storage/` 5、`tools/` 7、`tools/builtin/` 4、`cli/` 6）；`agentlab` 命令由 `pyproject.toml` 的 console script 提供 |
+| 可运行能力 | **`agentlab` 命令可用**：不带参数进 REPL（历史落盘 `~/.agentlab/sessions/`，`:q` 后 `--resume` 接得上；`-l/--list-sessions` 列会话），带一句话跑完也落盘。7 个工具挂在 `-C/--root` 指定的根（默认 cwd）：fs 5 个（越界由 `Workspace.resolve()` 拦）+ shell + fetch。**回答逐 token 流式**（3.26）：正文边生成边打（打字机），工具轮和收工轮都流；过程事件边跑边刷（每步一行、每个工具两行），结束打一行账（步数 / in / out / 缓存 / 耗时）。**shell 三层防护**：`command_policy` 判定（内置危险正则 + `~/.agentlab/command_policy.rules` 用户规则，`--check-policy` 可离线自测）→ y/N 人工审批（无回调 fail-closed）→ bwrap 沙箱（三档，默认 workspace-write：工作区可写、其余只读、断网）。**system prompt 三层拼装**：通用规则（写死）+ 项目指令（`<root>/AGENTS.md` + `AGENTS.override.md`）+ 技能目录（`<root>/.agentlab/skills/*/SKILL.md` 的 name+description）。错误在 `_run` 里消化成人话（`StepLimitError` / `AuthError` / 其他 `LLMError` 各一条），REPL 不退出；Ctrl-C 干净中断。库内能力：工具并行执行、结果回填保序、读错路径自己改 `list_files`、会话按 id 续聊、`context.py` 按预算压历史、大输出落盘可读回 |
+| 测试 | 无 pytest 用例（3.21 定调：使用者用 CLI 手测，回归靠真实任务）；验证方式：纯逻辑文件用 `/tmp` 脚本贴真实输出，端到端用 `agentlab "..."` 真跑一条任务并贴输出 |
+| 代码规模 | 源码 5850 行 / 32 文件（core 984 / llm 812 / storage 760 / tools 1401 + builtin 976 / cli 909 / 包入口 7，含注释与 docstring） |
+| 运行环境 | WSL2 Ubuntu 24.04 · Python 3.14.4 · uv 0.13.9 · venv；**bubblewrap 0.11.1**（bwrap，M9 沙箱依赖，默认档位需要） |
 | 依赖状态 | 已安装（httpx / rich / jsonschema / python-dotenv / ruff / mypy / types-jsonschema；`fastapi` / `uvicorn` 已从 `pyproject.toml` 移除，venv 里尚存但不再被 import；`pytest` 仍在 dev extras 里，仓库暂无测试文件） |
 
-一句话：**`agentlab` 现在能在终端里真干活了——`agentlab "把 README 前 3 行概括一下"` 它会自己调 `read_file`、回填结果、给出回答，下一句话还接得上上一句。执行期间屏幕不再静着：第几步、要调什么工具、成了没有，边跑边刷。它也能跑命令了，但每条命令执行前都会先把完整命令摆到你面前问一句（M5 开头）；也能读网页和接口了（fetch，只发 GET、不带凭据）。多根授权工作区（`--allow`）试做过、判定不划算后回滚，下一步是 M6：会话落盘与测试。**
+一句话：**`agentlab` 现在能在终端里真干活了——`agentlab "把 README 前 3 行概括一下"` 它会自己调 `read_file`、回填结果、逐字打出回答，下一句话还接得上上一句。它也能跑命令：命令先过策略（allow / prompt / forbidden），该问的当场把完整命令摆到面前，放行后套 bwrap 沙箱（工作区外只读、断网）物理隔离；也能读网页和接口（fetch，只发 GET、不带凭据）。项目里的 `AGENTS.md` 和 `.agentlab/skills/` 会自动进它的 system prompt。下一步：M10 剩余的 MCP 编排层与 CLI 接线（`mcp_client.py` 已落地，3.30），然后 M11 程序化接口。**
 
 ---
 
@@ -31,37 +31,48 @@
 
 ```
 MyAgent/
-├── agentlab/               ← Python 包
+├── agentlab/               ← Python 包（31 文件 / 5352 行）
 │   ├── __init__.py         ← ✅ 版本号 + 导出 Agent / AgentResult / StepLimitError
-│   ├── types.py            ← ✅ 数据契约（OpenAI 格式）
-│   ├── loop.py             ← ✅ agent 主循环：调模型 → 执行工具 → 回填 → 再调（246 行）
-│   ├── session.py          ← ✅ 会话：按 id 存历史 + 成对裁剪 + JSONL 落盘（307 行）
-│   ├── context.py          ← ✅ 上下文预算：超 token 先压早期工具结果，再成对丢消息（162 行）
-│   ├── cli.py              ← ✅ 终端客户端：REPL + 一次性模式 + 轨迹渲染 + `--stats`（720 行）
-│   ├── ledger.py           ← ✅ 运行账本：一次运行一行 JSONL + 汇总（342 行）
-│   ├── spill.py            ← ✅ 大输出副本：超长工具结果落盘，路径回填给模型（72 行）
-│   ├── encodable.py        ← ✅ 删掉编不进 UTF-8 的字符（33 行）
+│   ├── core/               ← L0–L4：数据契约与主循环
+│   │   ├── types.py        ← ✅ 数据契约（OpenAI 格式）
+│   │   ├── textutil.py     ← ✅ 编码安全 + 压平截断（原 encodable）
+│   │   ├── events.py       ← ✅ 事件流（M7 起含 TextDelta）
+│   │   ├── loop.py         ← ✅ agent 主循环（M7 起走流式）
+│   │   └── context.py      ← ✅ 上下文预算：超 token 先压早期工具结果，再成对丢消息
 │   ├── llm/                ← 模型适配层
-│   │   ├── __init__.py     ← ✅ 导出契约
-│   │   ├── base.py         ← ✅ 错误分类 + LLMClient 接口
-│   │   └── openai_compat.py← ✅ OpenAI 兼容适配器（381 行）
-│   └── tools/              ← 工具层
-│       ├── __init__.py     ← ✅ 只导出协议层
-│       ├── base.py         ← ✅ Tool / ToolResult / 截断 / 落盘提示（242 行）
-│       ├── registry.py     ← ✅ 注册表：查表/解析/校验/超时/兜异常/截断（246 行）
-│       └── builtin/        ← ✅ 内置工具
-│           ├── __init__.py ← ✅ 不 re-export（工具必须显式构造）
-│           ├── fs.py       ← ✅ 5 个文件工具 + 工作区越界检查（441 行，无权限层）
-│           ├── shell.py    ← ✅ 命令执行 + 审批 + 危险模式前置拒（289 行）
-│           └── fetch.py    ← ✅ GET 网页/接口，二进制拒收（249 行）
+│   │   ├── base.py         ← ✅ 错误分类 + LLMClient 契约（含 stream_completion）
+│   │   └── openai_compat.py← ✅ OpenAI 兼容适配器（含 SSE 流式解析）
+│   ├── storage/            ← 落盘层
+│   │   ├── jsonl.py        ← ✅ JSONL 读写共用：坏行跳过（session / run_usage 复用）
+│   │   ├── session.py      ← ✅ 会话：一会话一 JSONL、只追加、坏行跳过
+│   │   ├── run_usage.py    ← ✅ 运行账本：一次运行一行 + 汇总（原 ledger）
+│   │   └── output_archive.py ← ✅ 大输出存档：超长结果落盘、路径回填给模型（原 spill）
+│   ├── tools/              ← 工具层
+│   │   ├── base.py         ← ✅ Tool / ToolResult / 截断 / 落盘提示
+│   │   ├── registry.py     ← ✅ 注册表：查表/解析/校验/超时/兜异常/截断
+│   │   ├── workspace.py    ← ✅ 工作区根与路径越界检查
+│   │   ├── command_policy.py ← ✅ 命令审批策略：allow/prompt/forbidden + 自检（M8）
+│   │   ├── sandbox.py      ← ✅ bwrap 三档沙箱 argv 拼装（M9）
+│   │   ├── mcp_client.py   ← ✅ MCP 客户端：JSON-RPC 配对 + stdio/HTTP 双 transport（M10，3.30）
+│   │   └── builtin/        ← ✅ 内置工具
+│   │       ├── fs.py       ← ✅ 5 个文件工具（441 行，无权限层）
+│   │       ├── shell.py    ← ✅ 命令执行：策略→审批→沙箱（277 行）
+│   │       └── fetch.py    ← ✅ GET 网页/接口，二进制拒收（249 行）
+│   └── cli/                ← 终端客户端（原 cli.py 拆包）
+│       ├── __init__.py     ← ✅ 入口：参数解析 / .env / system prompt 三层拼装
+│       ├── __main__.py     ← ✅ `python -m agentlab`
+│       ├── assemble.py     ← ✅ 装配：每 run 重建客户端/注册表/Agent
+│       ├── repl.py         ← ✅ REPL 交互循环 + 一轮 run
+│       ├── render.py       ← ✅ 渲染：打字机 / 账 / 会话与策略列表 + 审批交互
+│       └── skills.py       ← ✅ 技能发现与目录格式化（M10）
 ├── docs/
 │   ├── goal-and-design.md  ← 目标与实现方式
 │   ├── working-agreement.md← 协作约定（怎么写、怎么讲）
 │   └── progress.md         ← 本文档
+├── README.md
 ├── .env.example            ← 配置模板（`.env` 是本地真实配置，不入库）
 ├── .gitignore
-├── pyproject.toml          ← 项目名 myagent，包名 agentlab
-└── .venv/                  ← 虚拟环境（不入库）
+└── pyproject.toml          ← 项目名 myagent，包名 agentlab
 ```
 
 ---
@@ -796,6 +807,28 @@ README.md 前 3 行是：# MyAgent、空行，以及一句引用语……
 - ~~**历史不落盘**~~ ✅ 3.19：`cli.py` 已接线 `SessionStore`（`--resume` / `--session` / `:sessions`），进程退出后历史还在。形态仍按 goal-and-design 4.14：JSONL、只追加、`cli.py` 只持句柄。
 - Ctrl-C 的"只中断不退出"只在 `timeout -s INT` + 管道下验到"打印提示、没有 traceback"；**真终端里"中断后回到原会话继续聊"没有稳定复现**，下一轮用 pty 或手工验证再补。
 
+### 3.16 `tools/builtin/shell.py`（现 277 行）：命令执行 + 审批 + 沙箱
+
+一句话职责：**把一条任意命令跑起来，跑之前先保证有人看着、跑的时候关在沙箱里**。fs 工具的参数语义固定（`path`、`pattern`）能用代码约束，shell 的能力等于整个系统，所以它的边界不靠检查命令字符串，而靠三层：
+
+| 层 | 手段 | 何时生效 |
+|---|---|---|
+| 策略 | `command_policy.decide()`：内置危险正则（sudo / `rm -rf /` / mkfs / dd 写块设备 / `curl \| sh` / chmod -R 777 /）永远拒；用户规则 `allow` 免审批、`forbidden` 直拒 | 每条命令执行前（3.27 起） |
+| 审批 | `Approver` 回调由 CLI 注入：完整命令 + 工作目录打给人看，读 y/N；无回调 / 非 TTY 一律拒绝（fail-closed），审批异常按拒绝处理 | `prompt` 档 |
+| 沙箱 | `build_sandbox_argv()` 把命令包进 bwrap（`--unshare-all` + 根只读 + tmpfs /tmp + 断网），工作区按档位可写；缺 bwrap fail-closed；`danger-full-access` 裸跑 | 真正执行时（3.28 起） |
+
+执行细节：`start_new_session=True` 开新进程组，超时 `killpg` 连子孙一起杀（只 `kill` 会留下 `sleep 99` 这种孤儿占着管道）；stdout/stderr 分开标记、退出码写头部、负退出码注明信号；超长走 `truncate_output`（16k，head_ratio 0.3——命令报错结论在末尾）。`tool_timeout_s` 覆写 3600 秒：基类默认 30 秒会把"人看命令想几秒"算成工具超时；命令能跑多久由 `timeout_s` 参数管（默认 60，上限 600）。`Workspace` 抽象也在此轮从 fs.py 抽出（`tools/workspace.py`）。
+
+历史沿革（详见变更记录 2026-11-28 / 12-03 / 12-04 / 12-07）：审批先于策略落地（y/N 全部问）；6 条危险模式正则最初写在 shell.py 里，M8 并入 `command_policy.py`（职责是"判"，不执行）；M9 起 `create_subprocess_shell` 改为 `create_subprocess_exec`（argv 由 sandbox 拼装，不套壳）。
+
+### 3.17 `tools/builtin/fetch.py`（249 行）：GET 一个 URL 拿文本
+
+三条边界写在文件头：**不审批**（无本机副作用，和 read_file 同级）、**每次新建连接**（不带 cookie / Authorization，不带跨任务状态）、**协议白名单只放 http/https**（`file://` 能读工作区外任意文件，必须在这个工具里拦）。
+
+实现要点：**先限字节再限字符**——`aiter_bytes()` 逐块累计到 512 KB 立即停读，不等 `response.text` 把整页读进内存；再 `truncate_output` 到 12k（head_ratio 0.6，网页结论在开头）。二进制按 content-type 拒收并给出"用 shell 落盘"的下一步；4xx/5xx 回 `is_error=True` 但正文照给——服务端说明本身就是模型要的答案。
+
+已知缺口（8.5 统一迭代）：无 network policy，域名 / 网段级白黑名单没做（SSRF 类风险：`http://127.0.0.1:8080/admin` 能 GET）。
+
 ### 3.18 `agentlab/session.py` 重写（307 行）：会话落盘
 
 一句话：`Session` 仍是纯数据（id + 消息 + 追加/裁剪，不碰磁盘），新增 `SessionStore` 负责"放哪儿"——一个会话一个 JSONL，一条消息一行，只追加。它接管了 Web 时代那个同名类的位置（LRU 表 + 全局锁已按 4.14 的约定删掉，名字留下：这里确实就是个"存会话的仓库"）。
@@ -1173,6 +1206,148 @@ elapsed_ms=…)`（成功）、`append_error(error, …, step_count=…)`（失�
 `.agentlab/`（跟 `~/.agentlab/sessions/` 一样靠人管）。等真出现"工作区里一堆副本"的抱怨
 再加按天清理，现在加只是多一条没人用的路径。
 
+### 3.25 目录分包与命名去缩写（2026-12-02 重构）
+
+M6 收官后仓库回到"按层一个文件"的扁平结构，层与层靠文件名前缀区分。到 M7 前做了一次分包，映射见文档头部重命名说明：
+
+| 旧 | 新 | 说明 |
+|---|---|---|
+| `types.py` / `events.py` / `loop.py` / `context.py` | `core/` 子包 | L0–L4 归一处 |
+| `encodable.py` | `core/textutil.py` | 顺带把 `strip_unencodable` / `flatten_and_clip` 两个文本工具合进一个文件 |
+| `session.py` / `ledger.py` / `spill.py` | `storage/session.py` / `storage/run_usage.py` / `storage/output_archive.py` | 按 4.11 命名规则：文件名跟着核心类走、宁长勿短 |
+| —（新增） | `storage/jsonl.py` | session 与 run_usage 的 JSONL 读写（坏行跳过）抽成共用模块 |
+| `cli.py`（720 行） | `cli/` 子包 | 拆成入口（`__init__.py` 参数/`.env`/拼 system prompt）、装配（`assemble.py` 每 run 重建）、交互（`repl.py`）、渲染（`render.py`），加 `__main__.py` 支持 `python -m agentlab` |
+
+原则没变：依赖严格向下，`core` 不知道 `storage` / `cli` 的存在。
+
+### 3.26 M7 流式输出：逐 token 打字机（2026-12-02）
+
+**问题**（原已知问题表第 7 条）：过程能看见了，但模型正文仍整包返回——长回答要等完才一次性出现。
+
+**做法**，四层各加一点：
+
+1. **契约**（`llm/base.py`）：`LLMClient.stream_completion()` 返回 `AsyncIterator[StreamChunk]`；`StreamChunk` 两个字段二选一——`text` 是正文增量，`completion` 是流结束时的完整结果（含 tool_calls 与 usage）。默认实现直接调 `complete()` 只吐一个结束块，**假客户端因此仍只需实现 `complete`**（不破坏"不联网也能跑完整循环"）。
+2. **解析**（`llm/openai_compat.py`）：`_StreamAccumulator` 累积分片——text 是字符串拼接，`tool_calls` 按 index 累积（`id`/`name` 只出现在第一块，`arguments` 逐段追加）；`finish_reason` / `usage` 只在最后一个 chunk，由调用方收尾时取。错误分类、usage 解析复用非流式同一套逻辑，只是 payload 加 `stream: True`。
+3. **主循环**（`core/loop.py`）：逐块读，非空 `text` 立即发 `TextDelta` 事件；循环结束拿到 `completion` 再走原逻辑。契约保证最后必吐 completion（`assert` 防实现漏了）。
+4. **渲染**（`cli/render.py`）：`TextDelta` 直接用 `sys.stdout.write` + `flush` 打原文——**不用 `console.print`**：它会每段加换行，还会把文本里的 `[ ]` 当 rich 标记解析。最终回答不再用 Markdown 重画（重画会重复），只补换行收尾、打账。
+
+取舍：工具轮和收工轮都流，`TextDelta` 带 `step` 以便区分；`assistant_reply` 事件保留（工具轮补一个换行收尾，让"↳ 工具"另起一行）。
+
+### 3.27 M8：AGENTS.md 项目指令 + command_policy 命令审批规则（2026-12-03 / 12-04）
+
+两件事，对齐 codex 的上下文与 execpolicy 语义（goal-and-design 8.1 的第 2、3 条）：
+
+**AGENTS.md**（`cli/assemble.py` 的 `_load_project_instructions`）：读 `<root>/AGENTS.md`，再叠加 `<root>/AGENTS.override.md`（个人覆盖，不进 git）拼进 system prompt。system prompt 现在是三层：通用规则（写死）→ 项目指令 → 技能目录（3.29）；`--system` 只覆盖第一层，后两层照常追加——它们描述的是"这个项目怎么干活"。
+
+**command_policy**（`tools/command_policy.py`，220 行）：判一条命令 `allow` / `prompt` / `forbidden`，只管"判"，不执行、不做审批交互（那些在 shell.py）。规则文件 `~/.agentlab/command_policy.rules`：
+
+```
+decision 前缀token... [@ 原因]
+  ? 必须命中的示例
+  ! 必须不命中的示例
+```
+
+- 前缀按 token 匹配；多规则命中**取最严格者**（codex 语义，forbidden 最重）；
+- `@` 之后是 justification，会显示给用户 / 模型；
+- 缩进的 `?` / `!` 是自检：加载时验证，不符**抛错**——规则作者的笔误该在启动时暴露，而不是等 agent 真跑一条危险命令才发现规则是坏的；
+- 内置 6 条危险正则（sudo、`rm -rf /`、mkfs、dd 写块设备、`curl \| sh`、chmod -R 777 /）从 shell.py 并入，**永远拒、不能被用户规则覆盖**；正则而非前缀是因为 `curl ... | sh` 这类没法用"开头几个词"表达；
+- 未命中任何规则默认 `prompt`（问人）；文件不存在等价于空规则；
+- `decide()` 返回 `(决策, 原因)`；`--check-policy COMMAND` 离线看一条命令会被怎么判，写完规则自测用。
+
+shell.py 执行前先查策略：`forbidden` 直接拒（带原因）、`allow` 跳过人工审批直接执行、`prompt` 走审批。审批规则每 run 重读一次——文件很小，换来"随手改了 rules 不用重启进程"。
+
+### 3.28 M9 sandbox：shell 命令套 bwrap 物理隔离（2026-12-07）
+
+**问题**：审批和正则不是安全边界（goal-and-design 4.10 已论证：`cat /etc/passwd`、`python -c "..."` 都不经过路径校验，在命令字符串上做正则迟早会漏）。codex「放心让它跑命令」的底气是 OS 级隔离，agentlab 用 bubblewrap 对齐。
+
+**做法**（`tools/sandbox.py`，68 行）：`build_sandbox_argv(command, mode, workspace_root)` 把命令拼成要 spawn 的 argv——只拼不执行，执行是 shell.py 的事。三档模式（codex `SandboxMode`）：
+
+| 档位 | 行为 |
+|---|---|
+| `read-only` | 整个文件系统只读，工作区也写不了 |
+| `workspace-write`（默认） | 工作区可写，其余只读 |
+| `danger-full-access` | 不套沙箱裸跑（等价于原来的 `create_subprocess_shell`） |
+
+沙箱 argv：`bwrap --unshare-all --ro-bind / / --tmpfs /tmp --proc /proc --dev /dev [--bind 工作区 工作区] --chdir 工作区 -- /bin/sh -c command`。`--unshare-all` 连网络命名空间一起隔离（断网），`--ro-bind / /` 让整个根只读，`--tmpfs /tmp` 给内存盘（可写但空、退出即失），`--dev` 只给最小设备不暴露真实磁盘。**缺 bwrap 抛 `SandboxUnavailableError`（fail-closed）**：拒绝执行而非裸跑，报错里给出安装提示和 `--sandbox danger-full-access` 的出路。shell 的 `_execute` 同步从 `create_subprocess_shell` 改为 `create_subprocess_exec`（argv 化，不套壳）。
+
+`--sandbox` flag 接进 CLI，`assemble._Options` 透传给 shell 工具。
+
+已知缺陷（8.5，M10–M12 后统一迭代）：断网一刀切无 opt-in 通道、未做 seccomp/landlock、`--ro-bind / /` 只挡写不挡读（沙箱内命令能读 `~/.ssh`）。
+
+### 3.29 M10 skills：项目级技能目录 + 三级披露（2026-12-08）
+
+对齐 codex 的 skills 语义：**技能 = 一个目录，里面一份 `SKILL.md`**（YAML frontmatter 的 `name` / `description` + Markdown 正文）。位置 `<工作区>/.agentlab/skills/<技能名>/SKILL.md`（项目级；用户级留待以后）。
+
+`cli/skills.py`（104 行）做两件事：`load_skills()` 扫目录解析 frontmatter，`format_skills_catalog()` 把清单拼成 system prompt 的一段。**三级披露**（和 codex 一样）：
+
+1. 名称 + 简介 —— 启动时进 system prompt（目录），供模型判断哪个技能适用；
+2. SKILL.md 正文 —— 模型决定用哪个后，用 `read_file` 读（技能在工作区内，天然读得到，不需要特殊注入机制）；
+3. references / scripts 等 —— 正文里自己提到、按需读（第一版不做特殊处理）。
+
+两个决定：**手写迷你 frontmatter 解析**（只要两个单行标量字段，为这点引一个 YAML 库不值；`---` 没包好返回空、调用方跳过）；**坏技能跳过只记警告**——一个技能写坏不该让 agent 起不来，`name` 缺省用目录名。
+
+### 3.30 `tools/mcp_client.py`（498 行）：MCP 客户端——JSON-RPC 配对 + 双 transport
+
+一句话：**跟一个 MCP server 说话**——JSON-RPC 2.0 请求/响应配对，架在 stdio（spawn 子进程、逐行 JSON）或 streamable HTTP（POST JSON / SSE）两种 transport 上。它**不知道 agentlab 存在**：不 import 工具协议、不知道工作区、不知道 CLI，所以整个文件可以用一个假 MCP server（python 脚本）离线测通。
+
+| 代码单元 | 行 | 做什么 | 关键取舍 |
+|---|---|---|---|
+| 常量 | 47-53 | `PROTOCOL_VERSION` / `_ACCEPTED_PROTOCOL_VERSIONS` / `CLIENT_NAME` | 只宣告 2025-03-26；server 回 2025-03-26 或 2024-11-05 都收 |
+| `McpStartupError` / `McpToolError` | 61-74 | 两类错误：连接层 vs 单次调用 | 上层按 required / optional 决策跳过还是中止；工具错误回填给模型 |
+| `_ConnectionLost` | 82-85 | 内部：transport 报断连，门面按阶段转两类公开异常 | transport 只报事实，不知道调用阶段 |
+| `_PendingRequest` / `_build_request` / `_is_response` / `_is_request` | 96-117 | JSON-RPC 帧构造与判定 | 纯函数，不碰 IO |
+| `_JsonRpcEngine` | 120-222 | 配对引擎：运行态全在这（pending 簿 / id / writer / `_failure`） | 超时留给调用方；断连后新请求直接拒绝（`_raise_if_failed`） |
+| `_make_tool_error` | 224-228 | JSON-RPC error 对象 → `McpToolError` | message 原文照搬给模型 |
+| `StdioTransport` | 237-384 | spawn 子进程，stdin/stdout 逐行 JSON | `start_new_session` + killpg 连孙进程杀；三个后台任务各管一件事 |
+| `HttpTransport` | 386-531 | streamable HTTP：POST，响应 JSON 或 SSE | outbox 队列 + 串行 POST 保序；通知响应（202/204 空 body）不解析；SSE 拿到配对响应就停 |
+| `McpClient` | 424-488 | initialize → tools/list → tools/call | `initialized` 通知不发很多 server 不干活；`isError` 是结果不是异常 |
+
+验证（`/tmp/fake_mcp_server.py` + `/tmp/test_mcp_client.py` + `/tmp/test_mcp_http.py` + `/tmp/test_mcp_extra.py`，全部离线、不联网）：
+
+```
+--- 全链路（握手/list/调用/isError） ---
+✓ initialize 握手： {'name': 'fake-mcp', 'version': '0.1.0'} 2025-03-26
+✓ tools/list： ['crash', 'echo', 'fail']
+✓ echo 调用： echo: 你好 MCP
+✓ fail 调用（isError 是结果不是异常）： 故意的失败
+✓ 全部通过
+--- JSON-RPC error → McpToolError ---
+预期异常 ✓：McpToolError: tools/call 失败（-32602）：未知工具：nope
+--- 命令不存在 → McpStartupError ---
+预期异常 ✓：McpStartupError: 找不到命令 'no-such-cmd-xyz'（stdio MCP server）
+--- 协议版本不匹配 → McpStartupError ---
+预期异常 ✓：McpStartupError: 协议版本不匹配：server 用 '2023-01-01'，我们只支持 ['2024-11-05', '2025-03-26']
+--- server 中途退出 → McpStartupError ---
+预期异常 ✓：McpStartupError: stdio MCP server 'python3' 连接中断
+--- 握手超时 ---
+预期异常 ✓：McpStartupError: initialize 握手超时（超过 1 秒）（实际 1.0s）
+--- 反向请求 ---
+✓ tools/list 正常返回 0 个工具（server 发的 roots/list 被回拒、通知被忽略，不影响主流程）
+
+--- HTTP 纯 JSON 响应 ---
+✓ initialize（HTTP）： fake-http
+✓ tools/list： ['add']
+✓ tools/call： add: 42
+--- HTTP SSE 响应（initialize） ---
+✓ initialize（HTTP）： fake-http
+✓ tools/list： ['add']
+✓ tools/call： add: 42
+```
+
+静态检查：`ruff check` → `All checks passed!`；`mypy` → `Success: no issues found in 1 source file`。
+
+设计要点：
+
+- **transport 不认识配对层**：接口是 `connect(on_message, on_disconnect) -> send`，连上返回发送函数、收到消息回调 on_message、断连回调 on_disconnect（可能被调多次，实现必须幂等）；配对、错误分类、派发只写一份（`_JsonRpcEngine`），stdio 与 HTTP 的差异压缩成"怎么把一行 JSON 送出去、接回来"。
+- **断连语义按阶段分**：transport 只报内部 `_ConnectionLost`（它不知道调用方处于哪个阶段）；门面在启动期（initialize / tools/list）转 `McpStartupError`、运行期（tools/call）转 `McpToolError`。engine 记住 `_failure`，断连后的新请求直接 `McpStartupError`，不往死连接上写（fail-closed）。
+- **生命周期收干净**：`connect()` 握手失败先 `transport.close()` 再抛（不留半开进程，同一实例可安全重试）；stdio close 用 `killpg`（npx 启动器的孙进程握着管道，只 kill 直接子进程 reader 等不到 EOF、gather 挂死——同 shell.py 的坑）；HTTP close cancel 并收尸 writer 任务（while True 循环，不收就泄漏）。
+- **错误分两层对齐 codex 语义**：server 起不来 / 握手失败 / `tools/list` 失败是 `McpStartupError`（这个 server 能不能用，上层按 required / optional 决定），单次 `tools/call` 失败是 `McpToolError`（这一次没成，正文回填给模型换路）。`isError: true` 是**正常返回的结果**不是异常——工具说"这事没成"，模型需要看到。
+- **超时留给调用方**：配对层不设超时（startup 有握手超时、tools/call 有工具超时，各自 `asyncio.wait_for`），超时后 `result_future` 留在 pending 表，迟到的响应被 `_dispatch` 发现 `done()` 后丢弃，不悬挂。
+- **连接断裂必有交代**：stdio 进程退出（`_watch`）、stdout EOF（`_read_loop`）、HTTP 网络错误（`_write_loop`）三条路都汇到 `fail_all`，等在途请求全部判失败——不报出来，主循环会永远挂着。
+- **每次 run 连接一次、用完断开**：不跨 run 保持长连接，和"每个任务重建 AsyncClient"同一条思路——简单，代价是一次 TCP / 一次子进程 spawn。
+
+故意没做：**resources / prompts / elicitation / sampling 全部不做**（server 主动发来请求回 `-32601`，收到通知忽略只留 debug 日志）；**不保持 HTTP 长连接推通知**（拿到自己那条响应就关流）；**编排层与工具适配**——`mcp.py`（启动编排、required/optional）、把 MCP 工具适配成 `Tool` 注册进 registry、CLI 的 mcpServers 配置，都是下一个文件的事。
+
 ## 4. 里程碑
 
 | 里程碑 | 内容 | 状态 |
@@ -1182,21 +1357,25 @@ elapsed_ms=…)`（成功）、`append_error(error, …, step_count=…)`（失�
 | M3 | `loop.py` 主循环 | ✅ 完成：`Agent.run()` 调模型 → 执行工具 → 回填 → 再调 |
 | M4 | CLI 客户端、会话、上下文、事件流 | ✅ `cli.py`（3.15）+ `events.py`（见变更记录）；审批随 `shell` 一起做（3.14） |
 | M5 | 泛化：`shell` + `fetch`（+ 多根授权工作区，已放弃） | ✅ `shell` + 审批（3.16）、`fetch`（3.17）；`--allow` 实现后整体回滚。目标是「不只写代码」，见 goal-and-design 1.1 |
-| M6 | 会话落盘与 `--resume`、可观测性 | 🟨 落盘层 ✅（3.18）、CLI 接线 ✅（3.19）、运行账本 ✅（3.20 数据层 + 3.21 CLI 接线 + 3.22 命名 review）、大输出落盘 ✅（3.24）；测试不写自动化——使用者明确用 `agentlab` 手测（3.21 定调） |
+| M6 | 会话落盘与 `--resume`、可观测性 | ✅ 落盘层（3.18）、CLI 接线（3.19）、运行账本（3.20 数据层 + 3.21 CLI 接线 + 3.22 命名 review）、大输出落盘（3.24）；测试不写自动化——使用者明确用 `agentlab` 手测（3.21 定调） |
+| M7 | 流式输出（逐 token 打字机） | ✅ 2026-12-02：`stream_completion` 契约 + SSE 解析 + `TextDelta` 事件 + 打字机渲染（3.26） |
+| M8 | 上下文与审批（对齐 codex） | ✅ 2026-12-03/04：AGENTS.md 项目指令 + command_policy（allow/prompt/forbidden + 自检 + `--check-policy`）（3.27） |
+| M9 | sandbox（OS 级隔离） | ✅ 2026-12-07：bwrap 三档（read-only / workspace-write / danger-full-access）（3.28）；已知缺陷记 8.5，M10–M12 后统一迭代 |
+| M10 | 可扩展：skills + MCP | 🟨 skills ✅ 3.29；MCP 客户端 ✅ 3.30（mcp_client.py：JSON-RPC 配对 + stdio/HTTP）；编排层（mcp.py）+ 工具适配 + CLI 接线待做 |
+| M11 | 程序化接口 | ⬜ `exec --json` / JSONL / SDK，对标 codex 的 exec + sdk/ |
+| M12 | 会话 + 生态 | ⬜ fork / archive / slash commands 扩充 / 多 agent / 插件 |
 
 ---
 
-## 5. 下一步：M6 收尾（可观测性接线、shell 待补）
+## 5. 下一步：M10 收尾（MCP）→ M11 程序化接口
 
-已完成：M1–M5。`agentlab` 现在能读写工作区、跑命令（逐条审批）、读网页。
+已完成：M1–M9 + M10 skills。`agentlab` 现在能读写工作区、跑命令（策略 → 审批 → 沙箱三层）、读网页、逐字流式回答，还会自动读项目的 `AGENTS.md` 与 `.agentlab/skills/` 技能目录。
 
-1. ~~**会话落盘**~~ ✅（3.18）：JSONL、一会话一文件、坏行跳过。~~**接线**~~ ✅（3.19）：`cli.py` 用 `SessionStore` 替换了 `Session(id="local")`，`--resume`（接最近）+ `--session <id>`（指定 id，没就给该 id 新建）、`:sessions` 列出已有会话、`:q` 打印"已落盘"。注意 `--resume [id]` 这个写法被实测否掉了（`nargs="?"` 会吞掉后面的任务），所以拆成了两个参数。
-2. ~~**测试**~~ ❌ 不做（3.21 定调）：使用者明确"测试我自己用 CLI 跑"，所以仓库不写 pytest 用例
-   （与 `working-agreement` §4 一致，冲突消解）。回归靠真实任务手测：改完跑一条
-   `agentlab "读一下 README 并总结"` 这类能覆盖读工具 + 渲染 + 落盘的路径。`pytest` 留在
-   dev extras 里但不用。
-3. **可观测性**：一次运行的步数/耗时/缓存命中只在结尾行打印，没落盘也没法汇总。~~落盘层~~ ✅（3.20：`ledger.py`）+ ~~CLI 接线~~ ✅（3.21：`_run` 成功/失败各记一条、`--stats` 打汇总）。剩下只有按天/按模型这类聚合维度，等真用出需求再说。
-4. **shell 待补**：后台任务（`&` 与 `wait`）、危险模式清单随实际使用再补。
+1. **M10 剩余：MCP 编排层与接线**——客户端 `mcp_client.py` 已落地（3.30，JSON-RPC 配对 + stdio / HTTP 双 transport，假 server 离线验证）；接下来是启动编排（`mcp.py`：required / optional、把 MCP 工具适配成 `Tool` 注册进 registry）与 CLI 配置（mcpServers 项），做完 M10 收官。
+2. **M11 程序化接口**：`exec --json` / JSONL / SDK，对标 codex 的 exec + sdk/，让 agent 可被脚本 / 库调用。
+3. **M12 会话 + 生态**：fork / archive / delete / queue、slash commands 扩充（目前只有 `:q` / `:reset` / `:sessions` / `:help`）、多 agent（spawn_agent + message board）、plugins / hooks / config 体系。
+4. **8.5 已知缺陷统一迭代**（等 M10–M12 推完后）：shell 沙箱断网无 opt-in 通道、fetch 无 network policy、沙箱未做 seccomp/landlock、沙箱不挡「读」敏感路径。
+5. **shell 待补**（遗留）：后台任务（`&` 与 `wait`）、危险模式清单随实际使用再补。
 
 工具侧遗留口子（现在已经真会执行，风险从"潜在"变"现实"）：
 
@@ -1286,6 +1465,14 @@ M2 进展：`tools/base.py` ✅（3.6）→ `registry.py` ✅（3.11）→ `buil
 | 2026-12-01 | **按 review 改命名（ledger 284→339、cli 720→734、openai_compat 357→375）**：① 不按会话拆账本文件，`session_id` 作为一列 + `records_of_session` + `--stats --session`；② `ok`→`success`；③ 转换函数改模块级 `_源_to_目标`（`_agent_result_to_record` / `_error_to_record` / `_record_to_json_line` / `_json_line_to_record` / `_records_to_summary`），删掉 `RunRecord.from_*`，cli 改调 `append_result` / `append_error`；④ `wire` 与重复词全部改掉（`messages_to_openai` / `tools_to_openai` / `openai_to_completion` / `_openai_to_usage`）；⑤ 缩写变量与 JSON 字段名写全；⑥ `records()` / `summary()` 拆出 `*_of_session`。规则写入 `working-agreement` 第 10 节。验证：真实运行落一行、`--stats` 与会话过滤、失败记录、旧格式行提示、互斥 exit 2、`/proc/nope` 写失败不影响回答；ruff + mypy 20 文件全绿 |
 | 2026-12-01 | **记账收敛到一处，删掉 `cli._note_failure`（cli 734→716 行）**：失败分支不再 return，只把 `error` / `step_count` 交给 try 之后唯一的记账块（`result` 有值走 `append_result`，否则走 `append_error`），`try/except OSError` 从两处并成一处；`store.save` / `_render` 挪到记账之后。验证：成功 / `--max-steps 1` / `bad-key` 三条路径落账字段逐项正确、Ctrl-C 账本行数不变、失败路径 `/proc/nope` 落盘失败只提示 exit 0；ruff + mypy 20 文件全绿 |
 | 2026-12-01 | **大输出落盘（新增 `spill.py` 72 行；base +54、registry +13、shell +19、fetch +5、cli +4）**：>2000 字符的工具结果先写副本到 `<工作区>/.agentlab/spill/<工具>-<哈希>.txt`，提示语放在结果最前面（压缩到 300 字符后路径仍在）；`shell` / `fetch` / `registry._fit` 三处调用，`truncated` 为真时不重复落盘；落盘方用 `SpillSink` Protocol 接住，`tools/base.py` 仍不 import 文件系统；`.agentlab` 进 `IGNORE_DIRS` 与 `.gitignore`。验证：43k 输出真跑落盘 45,928 字节、第二次 run 按路径读回被砍段落（2 步 3916 token）、`list_files` 不列副本；ruff + mypy 21 文件全绿 |
+| 2026-12-02 | **目录分包与命名去缩写**（`4100fd2`）：`types`/`events`/`loop`/`context` → `core/`；`session`/`ledger`/`spill` → `storage/`（按 4.11 改名 `run_usage`/`output_archive`），JSONL 读写（坏行跳过）抽成共用 `storage/jsonl.py`；`cli.py`（720 行）拆 `cli/` 子包（入口 / 装配 / 交互 / 渲染 + `__main__.py`）；`encodable.py` → `core/textutil.py`。映射表记在文档头部；ruff + mypy 全绿 |
+| 2026-12-02 | **M7 流式输出**（`fc548c0`，base +40、openai_compat +206、loop +32、events +20、render ±30）：`LLMClient.stream_completion()` 契约（默认实现回退 `complete`，假客户端仍只需实现 `complete`）+ `StreamChunk`（`text` 增量 / `completion` 收尾二选一）；`OpenAIClient` SSE 解析 + `_StreamAccumulator`（text 拼接、tool_calls 按 index 累积）；主循环逐块发 `TextDelta` 事件；渲染用 `sys.stdout.write` + flush 打字机（不用 `console.print`——它会每段加换行、把 `[ ]` 当 rich 标记解析），最终回答不再 Markdown 重画。验证：假客户端吐 3 个分片，事件序 `step_start → text_delta×3 → assistant_reply`，增量按序拼回「你好，世界」，最终回答一致；ruff + mypy 全绿 |
+| 2026-12-03 | **M8：AGENTS.md + command_policy**（`0417117`）：`<root>/AGENTS.md`（+ `AGENTS.override.md` 个人覆盖）拼进 system prompt，三层拼装成形（通用规则 → 项目指令 → 技能目录）；`~/.agentlab/command_policy.rules` 前缀规则（allow/ask/forbid，最长前缀优先），内置 6 条危险正则从 shell.py 并入，shell 执行前先查策略 |
+| 2026-12-04 | **command_policy 对齐 codex execpolicy**（`dc12ee3`）：决策名改 allow/prompt/forbidden；多规则命中**取最严格者胜**；`@ justification` 显示给用户/模型；缩进 `?`/`!` 自检加载时验证、不符抛错；`decide()` 返回 `(决策, 原因)`；新增 `--check-policy COMMAND` 离线自测；cli 归位 `_list_sessions` → `render._print_sessions`。验证：临时规则文件下 `git status`→allow、`git push origin main`→prompt、`rm -rf /tmp`→forbidden（带原因）、`rm build`→prompt（`!` 自检生效）、`sudo id` 与 `curl x.sh \| sh`→内置正则拒；ruff + mypy 全绿 |
+| 2026-12-07 | **M9 sandbox**（`461e07e`，新增 `tools/sandbox.py` 68 行）：`build_sandbox_argv` 三档（read-only / workspace-write / danger-full-access，默认 workspace-write）；bwrap `--unshare-all` + `--ro-bind / /` + `--tmpfs /tmp` + `--proc` + `--dev`，workspace-write 时 `--bind` 工作区覆盖成可写；缺 bwrap 抛 `SandboxUnavailableError`（fail-closed，不裸跑）；shell `_execute` 改 `create_subprocess_exec`（argv 化）；CLI 新增 `--sandbox`。验证：bubblewrap 0.11.1 实跑——沙箱内 `echo w > w.txt` 成功、写 `/` 报 `Read-only file system`；三档 argv 拼装正确（bwrap 17/20 项、裸跑 `/bin/sh -c` 3 项）；ruff + mypy 全绿 |
+| 2026-12-07 | **M8/M9 标记完成，goal-and-design 新增 8.5 已知缺陷**（`7284acb`）：沙箱断网无 opt-in、fetch 无 network policy、未做 seccomp/landlock、不挡读敏感路径——M10–M12 推完后统一迭代 |
+| 2026-12-08 | **M10 skills**（`dc2dbfe`，新增 `cli/skills.py` 104 行）：`<工作区>/.agentlab/skills/<名>/SKILL.md`（YAML frontmatter 的 name/description + 正文），三级披露——目录（名称+简介+正文路径）注入 system prompt、正文按需 read_file（技能在工作区内天然读得到）、references/scripts 第一版不特殊处理；手写迷你 frontmatter 解析（两个单行标量字段，不引 yaml 依赖）；坏技能跳过只记警告，`name` 缺省用目录名。验证：临时技能目录发现 1 个技能、缺 description 的坏技能被跳过并记警告、目录段正确拼进提示词；ruff + mypy 全绿。**MCP 留待下一步** |
+| 2026-12-08 | **M10 MCP 客户端**（新增 `tools/mcp_client.py` 629 行，未提交）：`McpClient`（initialize → tools/list → tools/call）+ `_JsonRpcEngine` 配对引擎 + `StdioTransport`（spawn 子进程、逐行 JSON）/ `HttpTransport`（streamable HTTP：POST JSON 或 SSE、`Mcp-Session-Id` 头）；transport 不认识配对层：`connect(on_message, on_disconnect) -> send` 回调式接线（review 两轮收紧：函数名动词开头、字段名点明角色、去掉 transport→session 循环依赖）；错误两类：`McpStartupError`（连接层，上层按 required/optional 决策）与 `McpToolError`（单次调用，回填模型）。对齐 codex 语义：协议版本只宣告 2025-03-26（收 2025-03-26 / 2024-11-05）、initialize 后必发 `notifications/initialized`、`isError: true` 当结果不当异常、未订阅能力收到请求回 -32601、通知忽略。**第三轮 review 修复**（A1-A3/B4/B5/C6/C7/C9/C11/C12）：stdio `start_new_session`+`killpg` 杀进程组（npx 孙进程握着管道会让 close 挂死，同 shell.py）；HTTP close cancel 并收尸 writer 任务（否则任务泄漏 + close 后调用永久挂起）；connect 握手失败先关 transport 再抛（可安全重试）；断连按阶段转异常——transport 报内部 `_ConnectionLost`，启动期转 `McpStartupError`、运行期转 `McpToolError`；engine 记 `_failure`，断连后新请求直接拒绝（fail-closed）；HTTP 通知响应（202/204 空 body）不解析 body（原来会误判非 JSON 连接断）；transport 类型收紧、assert 换明确异常、SSE 冗余条件清除。验证：/tmp 假 server 五套脚本——stdio 全链路（握手/list/echo/isError）、四类失败、HTTP 纯 JSON + SSE 双路径、握手超时 1.0s 精确触发、反向请求回拒、修复专项（孙进程 kill 不挂死 / writer 任务无泄漏 / 失败重连 / 断连后拒发）；ruff + mypy 全绿。编排层（mcp.py）与 CLI 接线下一步 |
 
 ### 2026-11-18 的两条调整
 
@@ -1308,17 +1495,18 @@ M2 进展：`tools/base.py` ✅（3.6）→ `registry.py` ✅（3.11）→ `buil
 
 | 问题 | 影响 | 处理 |
 |---|---|---|
-| 没有自动化测试 | 重构时缺回归保护，改坏不会立刻报警 | 刻意如此（M5 再补）；当前每步都现场跑真实请求验证 |
-| 会话不持久 | 进程重启后所有会话清空；上限 100 个会话、每会话 60 条消息（按条数不按 token） | 有意的第一版取舍；落盘与 token 预算分别留给后续版本与 `context.py` |
+| 没有自动化测试 | 重构时缺回归保护，改坏不会立刻报警 | 刻意如此（3.21 定调：使用者用 CLI 手测）；当前每步都现场跑真实请求验证 |
 | 会话无鉴权 | 知道 `session_id` 就能接上别人的对话 | 单机自用可接受；对外开放前必须加身份校验 |
-| **工具能读到 `log/` 里的历史对话** | 实测模型为回答"我叫什么"去 `grep log/`，从别的会话日志里翻出了名字——等于绕过会话隔离 | ⚠️ 曾经用黑名单修过，现**已随权限层一起撤掉**（3.14）：当前不设防，重新设计前不要把含隐私的仓库交给它 |
-| **工具能读到 `.env` 里的凭据** | 找配置时模型会直接 `read_file .env`，真 key 会进 prompt、进日志 | ⚠️ 同上，随权限层撤掉而暴露。缓解：别在有真凭据的目录里跑，或先用 `.env` 外的方式注入 |
-| **fetch 能访问内网** | 模型可以 GET `http://127.0.0.1:8080/admin`、`http://192.168.x.x/` 这类只在本机/局域网可达的管理面——不审批，也不受工作区限制 | 单机自用可接受；对外开放前要在 `_get_url_arg` 拒掉回环与私网段（并考虑重定向后的地址） |
-| 回答不是逐字出现的 | 过程能看见了，但模型正文仍整包返回，长回答要等完才一次性出现 | 逐 token 流式要改 `LLMClient.complete` 的返回类型与 `loop` 的拼装，属于独立一件事，先不做 |
-| 工具结果会撑爆上下文 | 读大文件后 input tokens 快速上涨（实测单任务已 2200+，会话续聊后还会叠加） | `context.py` 压缩早期工具结果（M4 剩余项） |
-| 每次验证都花一次真实调用 | 调试时频繁重启 + curl 会累积费用 | 已确认接受；请求都极短，成本以分计 |
+| **fs 工具能读到 `.env` 里的凭据** | `read_file .env` / `grep` 无权限层（3.14 撤掉后不设防），真 key 会进 prompt、进日志 | shell 已被「策略 + 审批 + 沙箱」管住，但 fs 工具仍是「路径收敛，不含权限」；别在有真凭据的目录里跑，或先用 `.env` 外的方式注入。会话文件已落盘到 `~/.agentlab/sessions/`（工作区外），旧表里「grep log/ 读到别的会话」的路径已断 |
+| **fetch 能访问内网** | 模型可以 GET `http://127.0.0.1:8080/admin`、`http://192.168.x.x/` 这类只在本机/局域网可达的管理面——不审批，也不受工作区限制 | 单机自用可接受；network policy（域名/网段限制）列入 8.5 统一迭代 |
+| **沙箱断网一刀切，无 opt-in 通道** | 联网命令「弹了审批也必失败」，没有受控网络通道 | 8.5 统一迭代：managed network（受控代理按需放行） |
+| **沙箱不挡「读」敏感路径** | `--ro-bind / /` 只挡写不挡读，沙箱内命令能读 `~/.ssh`、`~/.aws`、`/etc/passwd` | 8.5 统一迭代：deny_read_paths（`~/.ssh`、`~/.aws`、密钥目录） |
+| **沙箱未做 seccomp / landlock** | 只有 bwrap（mount + user + network namespace），无 syscall 过滤 | 8.5 统一迭代：seccomp + landlock 纵深防御 |
+| 每次验证都花一次真实调用 | 调试时频繁重启会累积费用 | 已确认接受；请求都极短，成本以分计 |
 | Python 3.14 较新 | 个别第三方库可能没有适配 | 目前依赖均正常 |
 | 开发机文件工具异常 | DSH 的文件编辑工具无法覆盖 WSL 路径下的已有文件，只能用脚本改写 | 环境问题，与项目无关；不影响 GitHub 上传 |
+
+已解决（历史行，保留备查）：会话不持久（3.18/3.19 落盘 + `--resume`）、回答不是逐字出现的（M7 流式）、工具结果撑爆上下文（`context.py` 压缩 + 大输出落盘 3.24）。
 
 ---
 
@@ -1333,20 +1521,33 @@ source .venv/bin/activate
 pip install -e ".[dev]"
 
 cp .env.example .env          # 填入 AGENTLAB_API_KEY
+sudo apt install bubblewrap   # M9 沙箱依赖（默认档位需要，缺了 shell 拒绝执行）
 ```
 
 装好后 `agentlab` 就在 PATH 里（console script，入口 `agentlab.cli:main`）。
 
 ```bash
-agentlab                                   # 交互模式：一个进程一个会话，历史在内存里
-agentlab "把 README 前 3 行概括一下"         # 一次性模式：跑完就退出
+agentlab                                   # 交互模式：会话落盘到 ~/.agentlab/sessions/
+agentlab "把 README 前 3 行概括一下"         # 一次性模式：跑完也落盘
 agentlab -C ~/Downloads "整理这个月的发票"    # 换工作区根；不改你的 cwd
+agentlab --resume                           # 接着最近一个会话聊
 agentlab --max-steps 20 -v "重构 fs.py"      # 放宽步数 + 打开 [loop]/[think] 日志
+agentlab --sandbox read-only "跑测试"        # shell 沙箱档位（默认 workspace-write）
+agentlab --check-policy "git push"          # 离线看这条命令会被怎么判（allow/prompt/forbidden）
+agentlab -l                                 # 列会话就退出；--stats 看运行用量汇总
 ```
 
-交互里 `:help` 看命令、`:reset` 清历史、`:q` 退出、Ctrl-C 只中断当前任务。
-stdout 上只有回答、轨迹、账；`-v` 的日志全在 stderr，重定向时不会混进结果。
+交互里 `:help` 看命令、`:reset` 换新会话、`:q` 退出（打印"已落盘"）、Ctrl-C 只中断当前任务。
+stdout 上只有流式回答、轨迹、账；`-v` 的日志全在 stderr，重定向时不会混进结果。
 凭据照旧从 `.env` 读：`AGENTLAB_API_KEY` / `AGENTLAB_BASE_URL` / `AGENTLAB_MODEL`。
+
+三个按需文件，存在就自动生效：
+
+- `<工作区>/AGENTS.md`（+ `AGENTS.override.md` 个人覆盖）——项目指令，拼进 system prompt；
+- `~/.agentlab/command_policy.rules`——命令审批规则：`allow / prompt / forbidden 前缀… [@ 原因]`，
+  缩进 `?` / `!` 行是自检示例（加载时验证），`--check-policy` 可离线自测；
+- `<工作区>/.agentlab/skills/<技能名>/SKILL.md`——可复用技能（frontmatter 的 name/description + 正文），
+  目录自动注入，正文由模型按需 read_file。
 
 `Agent` 不往 stdout 写任何东西：`[think]` 截断、工具往返、token 账都在 `logging` 里（默认 stderr），
 stdout 只有回答 + 轨迹 + 一行汇总，重定向到文件时干净。
