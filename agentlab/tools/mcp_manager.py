@@ -2,7 +2,7 @@
 
 `mcp_client.py` 管**一个**连接怎么说协议，这个文件管**一批**连接怎么编排进
 agent：读配置、逐个连接、按 required/optional 处置失败、把每个 server 的工具
-适配成 `Tool` 注册进 registry。四个部分：
+适配成 `McpTool` 交给调用方注册。四个部分：
 
     McpServerConfig   一条 server 配置（对齐 codex 的 mcp_servers 段）
     load_mcp_servers  读 `<工作区>/.agentlab/mcp.toml`
@@ -35,7 +35,7 @@ agent：读配置、逐个连接、按 required/optional 处置失败、把每�
    声明硬性要求 `type: object` + `properties` 对象，缺了会 400。适配时补上。
 5. **连接每次 run 重建**：CLI 每 run 用 `asyncio.run()`（连接绑定事件循环，见
    assemble.py 的注释），所以这里没有"跨 run 长连接"。stdio spawn 一个子进程
-   的代价可以接受；代价换来 start 失败时资源必然被 close 收干净。
+   的代价可以接受；代价换来 load_tools 失败时资源必然被 close 收干净。
 
 不在这一版做的（codex 有，agentlab 暂无对应物）：工具名冲突加哈希后缀、
 schema 超长截断、enabled/disabled_tools 白名单、per-tool 审批模式。
@@ -61,7 +61,6 @@ from agentlab.tools.mcp_client import (
     McpToolError,
     StdioTransport,
 )
-from agentlab.tools.registry import ToolRegistry
 
 log = logging.getLogger("agentlab.tools.mcp")
 
@@ -291,29 +290,36 @@ def _format_call_result(result: Mapping[str, Any]) -> ToolResult:
 
 
 class McpManager:
-    """一批 MCP server 的启动编排：start 逐个连接并挂载工具，close 全部关掉。
+    """一批 MCP server 的启动编排：start 逐个连接、适配工具，close 全部关掉。
 
-    `start` 只做三件事的编排——连、转、注册；起不来的按 required/optional
-    处置。`close` 幂等：start 失败时 assemble 的 finally 会再来一遍。
+    `load_tools` 只做两件事的编排——连、转（适配成 McpTool）；注册进 ToolRegistry
+    是调用方（assemble）的事——manager 在 tools/ 层，不该依赖编排层的注册表。
+    起不来的按 required/optional 处置。`close` 幂等：load_tools 失败时 assemble
+    的 finally 会再来一遍。
     """
 
     def __init__(self, configs: Sequence[McpServerConfig]) -> None:
         self._configs = tuple(configs)
         self._clients: list[McpClient] = []
-        self.loaded_tools = 0
 
-    async def start(self, registry: ToolRegistry) -> None:
-        """逐个 server：连接 → 拉工具列表 → 适配注册。required 失败抛 McpStartupError。"""
+    async def load_tools(self) -> tuple[McpTool, ...]:
+        """连上全部 server，把它们声明的工具适配成 McpTool 交回来。
+
+        "加载"是调用方的视角：这个方法的产物是工具清单，连接只是手段。
+        required 失败抛 McpStartupError。
+        """
+        tools: list[McpTool] = []
         for config in self._configs:
-            await self._connect_one(config, registry)
+            tools.extend(await self._connect_one(config))
         log.info(
-            "[mcp] 已挂载 %d 个工具（%d/%d 个 server 连上）",
-            self.loaded_tools,
+            "[mcp] 已适配 %d 个工具（%d/%d 个 server 连上）",
+            len(tools),
             len(self._clients),
             len(self._configs),
         )
+        return tuple(tools)
 
-    async def _connect_one(self, config: McpServerConfig, registry: ToolRegistry) -> None:
+    async def _connect_one(self, config: McpServerConfig) -> list[McpTool]:
         client = McpClient(self._make_transport(config))
         try:
             await client.connect(startup_timeout=config.startup_timeout_sec)
@@ -324,19 +330,13 @@ class McpManager:
             if config.required:
                 raise McpStartupError(f"required MCP server {config.name!r} 起不来：{exc}") from exc
             log.warning("[mcp] 跳过 optional server %r：%s", config.name, exc)
-            return
+            return []
         self._clients.append(client)
-        for raw_tool in tools:
-            tool = self._make_tool(config, client, raw_tool)
-            if tool is None:
-                continue
-            try:
-                registry.register(tool)
-            except ValueError as exc:
-                # 名字撞车或 schema 非法：这个工具不上架，别的照常。
-                log.warning("[mcp] 工具 %s 注册失败（%s），已跳过", tool.name, exc)
-                continue
-            self.loaded_tools += 1
+        return [
+            tool
+            for raw_tool in tools
+            if (tool := self._make_tool(config, client, raw_tool)) is not None
+        ]
 
     @staticmethod
     def _make_transport(config: McpServerConfig) -> StdioTransport | HttpTransport:

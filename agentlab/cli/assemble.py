@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -25,6 +26,8 @@ from ..tools.command_policy import CommandPolicy
 from ..tools.mcp_manager import McpManager, load_mcp_servers
 from ..tools.registry import ToolRegistry
 from ..tools.sandbox import SandboxMode
+
+log = logging.getLogger("agentlab.assemble")
 
 SYSTEM_PROMPT = """你是运行在用户本机终端里的 agent，工作区根目录是 {root}。
 
@@ -108,10 +111,16 @@ async def _ask(
         make_shell_tool(options.root, approve, output_archive, command_policy, options.sandbox_mode)
     )
     # MCP 连接绑定事件循环（和 httpx 客户端同一约束），所以每 run 重新连接全部 server；
-    # required server 起不来时 start 抛 McpStartupError，本次 run 在开工前就中止。
+    # required server 起不来时 load_tools 抛 McpStartupError，本次 run 在开工前就中止。
+    # manager 只负责"连 + 转"（适配成 McpTool），注册进 registry 是装配层的事。
     mcp_manager = McpManager(load_mcp_servers(options.root))
     try:
-        await mcp_manager.start(tool_registry)
+        for tool in await mcp_manager.load_tools():
+            try:
+                tool_registry.register(tool)
+            except ValueError as exc:
+                # 名字撞车或 schema 非法：这个工具不上架，别的照常。
+                log.warning("[mcp] 工具 %s 注册失败（%s），已跳过", tool.name, exc)
         agent = Agent(
             client=client,
             registry=tool_registry,
