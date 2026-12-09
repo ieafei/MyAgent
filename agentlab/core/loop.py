@@ -21,6 +21,8 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from ..llm.base import LLMClient
+from ..tools.registry import ToolRegistry
 from .context import DEFAULT_BUDGET_TOKENS, fit
 from .events import (
     AssistantReplied,
@@ -31,9 +33,7 @@ from .events import (
     ToolCallFinished,
     ToolCallStarted,
 )
-from ..llm.base import LLMClient
 from .textutil import flatten_and_clip
-from ..tools.registry import ToolRegistry
 from .types import AgentResult, Completion, Message, ToolDefinition, Usage
 
 log = logging.getLogger("agentlab.loop")

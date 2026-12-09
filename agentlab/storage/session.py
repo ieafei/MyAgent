@@ -41,8 +41,8 @@ from pathlib import Path
 from typing import cast
 
 from ..core.textutil import strip_unencodable
-from .jsonl import append_lines, iter_lines
 from ..core.types import Message, Role, TextBlock, ToolCallBlock, ToolResultBlock, pair_span
+from .jsonl import append_lines, iter_lines
 
 log = logging.getLogger(__name__)
 

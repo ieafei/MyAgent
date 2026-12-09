@@ -41,9 +41,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .jsonl import append_lines, iter_lines
 from ..core.textutil import flatten_and_clip
 from ..core.types import AgentResult, Usage
+from .jsonl import append_lines, iter_lines
 
 log = logging.getLogger(__name__)
 

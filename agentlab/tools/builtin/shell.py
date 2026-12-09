@@ -162,7 +162,9 @@ class Shell(Tool):
             return ToolResult.fail(f"命令无法启动：{exc}")
 
         try:
-            stdout_bytes, stderr_bytes = await asyncio.wait_for(sub_process.communicate(), timeout=timeout)
+            stdout_bytes, stderr_bytes = await asyncio.wait_for(
+                sub_process.communicate(), timeout=timeout
+            )
         except TimeoutError:
             await _terminate(sub_process)
             return ToolResult.fail(

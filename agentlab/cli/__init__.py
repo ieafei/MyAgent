@@ -23,12 +23,11 @@ from dotenv import load_dotenv
 from rich.console import Console
 
 from ..storage import SessionStore
-
-from .assemble import SYSTEM_PROMPT, _Options, _load_project_instructions
-from .render import _print_policy_check, _print_session_stats, _print_sessions, _print_stats
-from .skills import format_skills_catalog, load_skills
 from ..tools.sandbox import SandboxMode
+from .assemble import SYSTEM_PROMPT, _load_project_instructions, _Options
+from .render import _print_policy_check, _print_session_stats, _print_sessions, _print_stats
 from .repl import _clean_input, _interactive_loop, _resolve_session, _run
+from .skills import format_skills_catalog, load_skills
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -37,8 +36,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     同步函数：参数解析、日志、`.env` 都是"进程级"的事，不需要事件循环参与。
     """
     args = _parse_args(argv)
-    # 加载 .env 是入口的职责，库不该改调用方的环境（见 OpenAIClient.from_env 的注释）。
-    load_dotenv(".env")
     logging.basicConfig(
         level=logging.INFO if args.verbose else logging.WARNING,
         format="%(message)s",  # 日志行自己带 [loop]/[think] 前缀，不必再叠一层格式
@@ -47,6 +44,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     console = Console()
     # 不改进程 cwd：用户在哪个目录敲命令，和 agent 被授权动哪个目录，是两件事。
     root = Path(args.root).expanduser().resolve()
+    # 凭据两级（见 _load_env_files）：项目级 <root>/.env 优先，用户级 ~/.agentlab/.env 兜底。
+    # 加载是入口的职责，库不该改调用方的环境（见 OpenAIClient.from_env 的注释）。
+    _load_env_files(root)
     # 系统提示词分两层：通用规则（写死，所有项目一致）+ 项目级指令（AGENTS.md 动态读）。
     # 即使 --system 覆盖了通用规则，项目指令也照样追加——它描述的是"这个项目怎么干活"。
     base_system = args.system or SYSTEM_PROMPT.format(root=root)
@@ -119,6 +119,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         # 只在等输入时才会走到这里（跑任务时的 Ctrl-C 由 _run 内部处理）。
         console.print()
     return 0
+
+
+def _load_env_files(root: Path) -> None:
+    """两级 .env：先项目级（<root>/.env），再用户级（~/.agentlab/.env）。
+
+    load_dotenv 默认不覆盖已存在的变量，所以先读的项目级优先——某项目专用的
+    model / base_url 写在项目里，API key 放用户级兜底，任何目录启动都读得到。
+    文件不存在时 load_dotenv 静默跳过，不用先判存在。
+    """
+    load_dotenv(root / ".env")
+    load_dotenv(Path.home() / ".agentlab" / ".env")
 
 
 def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:

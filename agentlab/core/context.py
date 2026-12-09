@@ -110,14 +110,19 @@ def fit(
     dropped = 0
     # 每次只从 head 删，并用"删完还剩多少"重新判断，而不是把边界跟着左移——
     # 跟着移会在消息很少时把保留区一起吃掉，连 system 都保不住。
-    while estimate_messages(fitted_messages) > max_tokens and len(fitted_messages) - head > keep_recent:
+    while (
+        estimate_messages(fitted_messages) > max_tokens
+        and len(fitted_messages) - head > keep_recent
+    ):
         span = pair_span(fitted_messages, head)
         if len(fitted_messages) - head - span < keep_recent:
             break
         del fitted_messages[head : head + span]
         dropped += span
 
-    return FitResult(fitted_messages, before_tokens, estimate_messages(fitted_messages), squeezed, dropped)
+    return FitResult(
+        fitted_messages, before_tokens, estimate_messages(fitted_messages), squeezed, dropped
+    )
 
 
 def _squeeze_tool_message(message: Message, keep_chars: int) -> Message | None:

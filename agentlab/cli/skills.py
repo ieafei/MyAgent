@@ -8,7 +8,11 @@ Markdown 正文。和 codex 一样用「三级披露」：
    不需要特殊注入机制）；
 3. references / scripts 等 —— 正文里自己提到、按需读（第一版不做特殊处理）。
 
-目录位置：`<工作区>/.agentlab/skills/<技能名>/SKILL.md`（项目级；用户级留待以后）。
+目录位置分两级，合并成一张清单（同名技能项目级覆盖用户级）：
+
+- 项目级 `<工作区>/.agentlab/skills/<技能名>/SKILL.md`：正文按需读（沙箱能读到）；
+- 用户级 `~/.agentlab/skills/<技能名>/SKILL.md`：home 在 read_file 沙箱之外，正文
+  发现时直接注入 system prompt（inject_body）——所以全局技能应当少而精。
 """
 
 from __future__ import annotations
@@ -25,24 +29,44 @@ SKILL_FILE_NAME = "SKILL.md"
 
 @dataclass(frozen=True, slots=True)
 class Skill:
-    """一个已发现的技能：名称、简介、SKILL.md 的位置（相对工作区，给模型 read_file 用）。"""
+    """一个已发现的技能：名称、简介、指引的位置或正文。
+
+    - 项目级：`markdown_path` 是相对工作区的路径，给模型 read_file 用，`inject_body` 空；
+    - 用户级（~/.agentlab/skills）：home 在 read_file 沙箱之外，正文发现时直接放进
+      `inject_body`（进 system prompt），`markdown_path` 只是给人看的绝对路径。
+    """
 
     name: str
     description: str
     markdown_path: Path
+    inject_body: str = ""
 
 
 def load_skills(workspace_root: Path) -> tuple[Skill, ...]:
-    """扫 `<workspace>/.agentlab/skills/<名字>/SKILL.md`，解析 frontmatter，返回能用的技能。
+    """扫两级技能目录，合并成一张清单（同名技能项目级覆盖用户级）。
 
+    用户级先扫、项目级后扫，后扫的写进同一张 dict 的同名键——覆盖就此成立。
     坏技能（缺 SKILL.md / 缺 description / frontmatter 没包好）只记警告、跳过——
     一个技能写坏不该让 agent 起不来。`name` 缺省时用目录名。
     """
-    skills_root = workspace_root / ".agentlab" / SKILLS_DIR_NAME
-    if not skills_root.is_dir():
-        return ()
+    skills_by_name: dict[str, Skill] = {}
+    for skills_dir, is_global in (
+        (Path.home() / ".agentlab" / SKILLS_DIR_NAME, True),
+        (workspace_root / ".agentlab" / SKILLS_DIR_NAME, False),
+    ):
+        for skill in _scan_skills_dir(skills_dir, workspace_root, is_global=is_global):
+            skills_by_name[skill.name] = skill
+    return tuple(skills_by_name.values())
+
+
+def _scan_skills_dir(
+    skills_dir: Path, workspace_root: Path, *, is_global: bool
+) -> list[Skill]:
+    """扫一个技能目录，返回能用的技能；目录不存在返回空列表。"""
+    if not skills_dir.is_dir():
+        return []
     skills: list[Skill] = []
-    for skill_dir in sorted(skills_root.iterdir()):
+    for skill_dir in sorted(skills_dir.iterdir()):
         if not skill_dir.is_dir():
             continue
         markdown_file = skill_dir / SKILL_FILE_NAME
@@ -58,25 +82,44 @@ def load_skills(workspace_root: Path) -> tuple[Skill, ...]:
             Skill(
                 name=frontmatter_name or skill_dir.name,
                 description=description,
-                markdown_path=markdown_file.relative_to(workspace_root),
+                markdown_path=(
+                    markdown_file if is_global else markdown_file.relative_to(workspace_root)
+                ),
+                inject_body=_strip_frontmatter(contents) if is_global else "",
             )
         )
-    return tuple(skills)
+    return skills
 
 
 def format_skills_catalog(skills: tuple[Skill, ...]) -> str:
-    """把技能清单拼成系统提示词的一段：名称 + 简介 + 正文路径。空清单返回空串。"""
+    """把技能清单拼成系统提示词的一段。空清单返回空串。
+
+    目录段统一列两级技能（名称 + 简介，供模型判断适用性）；项目级给正文路径
+    （按需 read_file），全局级把正文直接注入（home 沙箱读不到，见 load_skills）。
+    """
     if not skills:
         return ""
+    project_skills = [s for s in skills if not s.inject_body]
+    global_skills = [s for s in skills if s.inject_body]
     lines = [
         "## 可用技能（skills）",
         "",
-        "工作区在 .agentlab/skills/ 下提供了一些技能，每个是一个目录、内含 SKILL.md。",
-        "先按名称和简介判断哪个技能适用；决定用哪个后，先 read_file 它的 SKILL.md 读完整指引，再照着做。",
+        "项目级技能在 .agentlab/skills/ 下，每个是一个目录、内含 SKILL.md。",
+        "先按名称和简介判断哪个技能适用；决定用哪个后，先 read_file 它的 SKILL.md "
+        "读完整指引，再照着做。",
         "",
     ]
-    for skill in skills:
-        lines.append(f"- {skill.name}：{skill.description}（正文在 {skill.markdown_path.as_posix()}）")
+    for skill in project_skills:
+        line = f"- {skill.name}：{skill.description}（正文在 {skill.markdown_path.as_posix()}）"
+        lines.append(line)
+    for skill in global_skills:
+        lines.append(f"- {skill.name}：{skill.description}（全局技能，正文已附在下方）")
+    if global_skills:
+        lines.append("")
+        lines.append("## 全局技能正文（来自 ~/.agentlab/skills，已注入，不需要 read_file）")
+        for skill in global_skills:
+            lines.append(f"### {skill.name}")
+            lines.append(skill.inject_body)
     return "\n".join(lines)
 
 
@@ -99,6 +142,21 @@ def _parse_frontmatter(contents: str) -> tuple[str | None, str | None]:
         key, _, value = stripped.partition(":")
         fields[key.strip()] = value.strip().strip("'\"").strip()
     return (fields.get("name") or None, fields.get("description") or None)
+
+
+def _strip_frontmatter(contents: str) -> str:
+    """去掉 `---` 包裹的 frontmatter，返回正文；没包好就返回原文。
+
+    全局技能的正文要注入 system prompt，frontmatter 是给发现用的元数据，
+    不该占 prompt 的空间（name / description 已经单独列在目录段里）。
+    """
+    lines = contents.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return contents.strip()
+    for index, line in enumerate(lines[1:], start=1):
+        if line.strip() == "---":
+            return "\n".join(lines[index + 1 :]).strip()
+    return contents.strip()
 
 
 __all__ = ["Skill", "SKILLS_DIR_NAME", "format_skills_catalog", "load_skills"]

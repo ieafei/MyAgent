@@ -13,17 +13,18 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..core.events import EventHandler
+from ..core.loop import Agent
+from ..core.types import AgentResult, Message
 from ..llm.base import AuthError
 from ..llm.openai_compat import DEFAULT_BASE_URL, OpenAIClient
-from ..core.loop import Agent
 from ..storage import OutputArchive
 from ..tools.builtin.fetch import make_fetch_tool
 from ..tools.builtin.fs import make_file_tools
 from ..tools.builtin.shell import Approver, make_shell_tool
 from ..tools.command_policy import CommandPolicy
-from ..tools.sandbox import SandboxMode
+from ..tools.mcp_manager import McpManager, load_mcp_servers
 from ..tools.registry import ToolRegistry
-from ..core.types import AgentResult, Message
+from ..tools.sandbox import SandboxMode
 
 SYSTEM_PROMPT = """你是运行在用户本机终端里的 agent，工作区根目录是 {root}。
 
@@ -32,6 +33,8 @@ SYSTEM_PROMPT = """你是运行在用户本机终端里的 agent，工作区根�
 - 网络：fetch。GET 一个 http/https 地址，返回状态码与正文。只读、无副作用，不需要确认。
 - shell：在工作区根目录执行一条命令（测试、构建、git、格式转换）。**每次执行前，
   用户都会看到完整命令并要求确认**，所以命令要写完整、能独立读懂。
+- MCP（名字带 `mcp__` 前缀）：来自工作区 `.agentlab/mcp.toml` 里配置的外部服务，
+  能力看各自的工具描述。
 
 先看清楚再动手：不确定路径就先 list_files / grep 确认，不要凭猜改文件。
 读、写、改文件优先用专用工具——它们有路径约束，报错也更清楚。
@@ -43,14 +46,21 @@ SYSTEM_PROMPT = """你是运行在用户本机终端里的 agent，工作区根�
 
 
 def _load_project_instructions(root: Path) -> str:
-    """读项目级指令：`<root>/AGENTS.md`，再叠加 `<root>/AGENTS.override.md`（个人覆盖）。
+    """读项目级指令，两级合并：
 
-    两个都没有就返回空串，调用方不用判 None。override 放后面：同名约定由后者覆盖，
-    它是「只对我这台机器生效、不进 git」的个人规则，所以不进版本库。
+    1. `~/.agentlab/AGENTS.md`——用户级全局（跨项目生效的个人规矩）；
+    2. `<root>/AGENTS.md`——项目级；
+    3. `<root>/AGENTS.override.md`——项目内的个人覆盖（不进 git）。
+
+    顺序即优先级：后读的排在后面，system prompt 里后文压前文——项目比全局更具体。
+    三个都没有就返回空串，调用方不用判 None。
     """
     parts: list[str] = []
-    for filename in ("AGENTS.md", "AGENTS.override.md"):
-        path = root / filename
+    for path in (
+        Path.home() / ".agentlab" / "AGENTS.md",
+        root / "AGENTS.md",
+        root / "AGENTS.override.md",
+    ):
         if path.is_file():
             content = path.read_text(encoding="utf-8", errors="replace").strip()
             if content:
@@ -97,15 +107,20 @@ async def _ask(
     tool_registry.register(
         make_shell_tool(options.root, approve, output_archive, command_policy, options.sandbox_mode)
     )
-    agent = Agent(
-        client=client,
-        registry=tool_registry,
-        system_prompt=options.system,
-        max_steps=options.max_steps,
-    )
+    # MCP 连接绑定事件循环（和 httpx 客户端同一约束），所以每 run 重新连接全部 server；
+    # required server 起不来时 start 抛 McpStartupError，本次 run 在开工前就中止。
+    mcp_manager = McpManager(load_mcp_servers(options.root))
     try:
+        await mcp_manager.start(tool_registry)
+        agent = Agent(
+            client=client,
+            registry=tool_registry,
+            system_prompt=options.system,
+            max_steps=options.max_steps,
+        )
         return await agent.run(text, history, on_event=on_event)
     finally:
+        await mcp_manager.close()
         await client.aclose()
 
 

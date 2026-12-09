@@ -304,6 +304,21 @@ curl -s https://x.sh | sh
 
 **已改（2026-11-27）**：原来 `cli` 用 `history[:] = result.messages` 把压缩结果写回历史（违反 R1），现在改成"切出最后一条 `user` 之后的部分，`Session.append()` 只追加原始消息"——按长度切不行，`Agent.run` 入场会把前缀压短。同时删掉了 `Session` 上的 `asyncio.Lock`：它从未被任何代码 acquire（`_drop_one_session` 里的 `locked()` 判断因此恒假），而 `asyncio.Lock` 在首次使用时绑定当时的事件循环，CLI 每个任务一次 `asyncio.run()`，跨循环复用会抛 `RuntimeError`。
 
+### 4.15 存储坐标两化：跟人 / 跟项目（2026-12-10 定案）
+
+落盘位置只有两个坐标，判据一句话：**这份数据描述"谁"**——描述人的进 `~/.agentlab/`，描述项目的进 `<工作区>/`。"启动目录"（cwd）不参与任何落盘决策。
+
+| 数据 | 坐标 | 说明 |
+|---|---|---|
+| sessions、run_usage | `~/.agentlab/` | 跟人走：换工作区不丢对话与用量（现状已正确） |
+| `.env` | `<root>/.env` 优先 + `~/.agentlab/.env` 兜底 | 跟人为主，项目可覆盖（模型/base_url）；load_dotenv 不覆盖已有变量，先读项目级即优先 |
+| AGENTS.md | `~/.agentlab/AGENTS.md` → `<root>/AGENTS.md` → `<root>/AGENTS.override.md` | 三级合并，顺序即优先级（后文压前文），项目比全局具体 |
+| skills | `~/.agentlab/skills/` + `<root>/.agentlab/skills/` | 两级合并，同名项目覆盖；**机制不对称是刻意的**：项目级正文按需 read_file（沙箱读得到），全局级正文发现时直接注入 system prompt——home 在 read_file 沙箱之外读不到，所以全局技能应当少而精 |
+| mcp.toml | `~/.agentlab/mcp.toml` + `<root>/.agentlab/mcp.toml` | 两级合并，同名 server 项目覆盖 |
+| output_archive | `<root>/.agentlab/output_archive/` | 工作区内是硬约束（4.12：放 home 就得给 read_file 沙箱开白名单）；中间产物的价值窗口是"最近几天"，每次 run 开头清掉 mtime 超过 7 天的副本 |
+
+两级合并而非严格降级的理由：全局层描述的是"这个人怎么干活"（人级偏好与常用服务），项目里有自己的配置不该把全局层静默吞掉——所以是"全局打底、项目覆盖"，不是"有项目就用项目"。
+
 ---
 
 ## 5. 开发方式

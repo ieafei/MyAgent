@@ -25,12 +25,17 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+import time
 from pathlib import Path
 
 log = logging.getLogger(__name__)
 
 OUTPUT_ARCHIVE_DIRNAME = Path(".agentlab") / "output_archive"
 """工作区内的落盘目录。带点前缀，一眼能看出是机器生成物。"""
+
+ARCHIVE_MAX_AGE_DAYS = 7
+"""副本最多保留几天。它是中间产物：run 1 截断落盘、run 2 读回，价值窗口是
+"最近几天"；过期不清理只会堆积。"""
 
 _UNSAFE = re.compile(r"[^A-Za-z0-9_.-]+")
 """文件名里只留这些：工具名本来都是 ASCII，正则只是不信任传入值。"""
@@ -42,6 +47,7 @@ class OutputArchive:
     def __init__(self, root: str | Path, *, directory: Path = OUTPUT_ARCHIVE_DIRNAME) -> None:
         self.root = Path(root).expanduser().resolve()
         self.directory = self.root / directory
+        self._prune_expired()  # 每次 run 开头清一次（assemble 每 run 都新建实例）
 
     def write(self, text: str, *, label: str = "output") -> str | None:
         """写一份副本，返回相对工作区的路径；写不进去返回 `None`。
@@ -62,6 +68,22 @@ class OutputArchive:
             log.warning("[output_archive] 副本写入失败（%s）：%s", path, error)
             return None
         return path.relative_to(self.root).as_posix()
+
+    def _prune_expired(self) -> None:
+        """删掉 mtime 超过 ARCHIVE_MAX_AGE_DAYS 天的旧副本。
+
+        按 mtime 过滤天然安全：删的都是老文件，绝不会删到当前 run 刚写的。
+        清理失败只警告不中断——读不回旧副本的损失，远小于任务停下来。
+        """
+        if not self.directory.is_dir():
+            return
+        deadline = time.time() - ARCHIVE_MAX_AGE_DAYS * 86400
+        for path in self.directory.iterdir():
+            try:
+                if path.is_file() and path.stat().st_mtime < deadline:
+                    path.unlink()
+            except OSError as exc:
+                log.warning("[output_archive] 清理 %s 失败：%s", path, exc)
 
     def _name(self, text: str, label: str) -> str:
         """`<工具名>-<内容哈希前 8 位>.txt`：可读、稳定、不会撞车。"""

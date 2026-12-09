@@ -134,7 +134,11 @@ class Fetch(Tool):
 
         # 网页的结论通常在开头（标题、摘要），头多留一点比尾巴值钱。
         fitted, truncated = truncate_output(
-            text, FETCH_MAX_OUTPUT_CHARS, head_ratio=0.6, output_sink=self._output_sink, label=self.name
+            text,
+            FETCH_MAX_OUTPUT_CHARS,
+            head_ratio=0.6,
+            output_sink=self._output_sink,
+            label=self.name,
         )
         content = f"{head}\n----\n{fitted}"
         if truncated:

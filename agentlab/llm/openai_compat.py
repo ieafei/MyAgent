@@ -33,15 +33,6 @@ from collections.abc import AsyncIterator, Mapping, Sequence
 import httpx
 
 from agentlab.core.textutil import flatten_and_clip, strip_unencodable
-from agentlab.llm.base import (
-    AuthError,
-    BadRequestError,
-    LLMClient,
-    NetworkError,
-    ResponseFormatError,
-    StreamChunk,
-    error_from_status,
-)
 from agentlab.core.types import (
     Completion,
     Message,
@@ -50,6 +41,15 @@ from agentlab.core.types import (
     ToolCallBlock,
     ToolDefinition,
     Usage,
+)
+from agentlab.llm.base import (
+    AuthError,
+    BadRequestError,
+    LLMClient,
+    NetworkError,
+    ResponseFormatError,
+    StreamChunk,
+    error_from_status,
 )
 
 DEFAULT_BASE_URL = "https://api.deepseek.com"
@@ -210,9 +210,8 @@ def openai_to_completion(data: dict[str, object], model: str) -> Completion:
 
     message_value = choice.get("message")
     if not isinstance(message_value, dict):
-        raise ResponseFormatError(
-            f"choices[0].message 缺失或不是对象：{flatten_and_clip(str(message_value), _PREVIEW_LIMIT)}"
-        )
+        preview = flatten_and_clip(str(message_value), _PREVIEW_LIMIT)
+        raise ResponseFormatError(f"choices[0].message 缺失或不是对象：{preview}")
 
     blocks: list[TextBlock | ToolCallBlock] = []
 

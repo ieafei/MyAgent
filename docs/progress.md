@@ -15,7 +15,7 @@
 
 | 项 | 值 |
 |---|---|
-| 当前阶段 | **M10 进行中**：M1–M9 全部完成，M10 的 **skills 已落地**（3.29）与 **MCP 客户端已落地**（3.30，2026-12-08：`mcp_client.py`，JSON-RPC 配对 + stdio / HTTP 双 transport），**MCP 编排层与 CLI 接线待做**；M11（程序化接口）、M12（会话 + 生态）排队。最终形态对标 **Codex CLI 的功能面**（goal-and-design 第 8 节：交互 TUI / exec / 会话管理 / AGENTS.md / skills / sandbox / execpolicy / MCP / 多 agent……），实现走自己的精简路线。已落地：M7 流式 ✅（3.26）、M8 AGENTS.md + command_policy ✅（3.27）、M9 sandbox ✅（3.28）、M10 skills ✅（3.29）。shell 命令现在是「策略判定 → 人工审批 → bwrap 沙箱」三层：`command_policy` 先判（allow 免审 / forbidden 直拒），中间档才问人，放行后套 bwrap 物理隔离 |
+| 当前阶段 | **M10 已完成（2026-12-09）**：M1–M10 全部落地。M10 = skills（3.29）+ MCP 客户端（3.30 `mcp_client.py`）+ MCP 编排层与 CLI 接线（3.31 `mcp_manager.py`：`.agentlab/mcp.toml` 配置、required/optional、`mcp__` 前缀工具名）；M11（程序化接口）、M12（会话 + 生态）排队。最终形态对标 **Codex CLI 的功能面**（goal-and-design 第 8 节：交互 TUI / exec / 会话管理 / AGENTS.md / skills / sandbox / execpolicy / MCP / 多 agent……），实现走自己的精简路线。已落地：M7 流式 ✅（3.26）、M8 AGENTS.md + command_policy ✅（3.27）、M9 sandbox ✅（3.28）、M10 skills ✅（3.29）。shell 命令现在是「策略判定 → 人工审批 → bwrap 沙箱」三层：`command_policy` 先判（allow 免审 / forbidden 直拒），中间档才问人，放行后套 bwrap 物理隔离 |
 | 已完成文件 | `agentlab/` 下 32 个 py（`core/` 6、`llm/` 3、`storage/` 5、`tools/` 7、`tools/builtin/` 4、`cli/` 6）；`agentlab` 命令由 `pyproject.toml` 的 console script 提供 |
 | 可运行能力 | **`agentlab` 命令可用**：不带参数进 REPL（历史落盘 `~/.agentlab/sessions/`，`:q` 后 `--resume` 接得上；`-l/--list-sessions` 列会话），带一句话跑完也落盘。7 个工具挂在 `-C/--root` 指定的根（默认 cwd）：fs 5 个（越界由 `Workspace.resolve()` 拦）+ shell + fetch。**回答逐 token 流式**（3.26）：正文边生成边打（打字机），工具轮和收工轮都流；过程事件边跑边刷（每步一行、每个工具两行），结束打一行账（步数 / in / out / 缓存 / 耗时）。**shell 三层防护**：`command_policy` 判定（内置危险正则 + `~/.agentlab/command_policy.rules` 用户规则，`--check-policy` 可离线自测）→ y/N 人工审批（无回调 fail-closed）→ bwrap 沙箱（三档，默认 workspace-write：工作区可写、其余只读、断网）。**system prompt 三层拼装**：通用规则（写死）+ 项目指令（`<root>/AGENTS.md` + `AGENTS.override.md`）+ 技能目录（`<root>/.agentlab/skills/*/SKILL.md` 的 name+description）。错误在 `_run` 里消化成人话（`StepLimitError` / `AuthError` / 其他 `LLMError` 各一条），REPL 不退出；Ctrl-C 干净中断。库内能力：工具并行执行、结果回填保序、读错路径自己改 `list_files`、会话按 id 续聊、`context.py` 按预算压历史、大输出落盘可读回 |
 | 测试 | 无 pytest 用例（3.21 定调：使用者用 CLI 手测，回归靠真实任务）；验证方式：纯逻辑文件用 `/tmp` 脚本贴真实输出，端到端用 `agentlab "..."` 真跑一条任务并贴输出 |
@@ -23,7 +23,7 @@
 | 运行环境 | WSL2 Ubuntu 24.04 · Python 3.14.4 · uv 0.13.9 · venv；**bubblewrap 0.11.1**（bwrap，M9 沙箱依赖，默认档位需要） |
 | 依赖状态 | 已安装（httpx / rich / jsonschema / python-dotenv / ruff / mypy / types-jsonschema；`fastapi` / `uvicorn` 已从 `pyproject.toml` 移除，venv 里尚存但不再被 import；`pytest` 仍在 dev extras 里，仓库暂无测试文件） |
 
-一句话：**`agentlab` 现在能在终端里真干活了——`agentlab "把 README 前 3 行概括一下"` 它会自己调 `read_file`、回填结果、逐字打出回答，下一句话还接得上上一句。它也能跑命令：命令先过策略（allow / prompt / forbidden），该问的当场把完整命令摆到面前，放行后套 bwrap 沙箱（工作区外只读、断网）物理隔离；也能读网页和接口（fetch，只发 GET、不带凭据）。项目里的 `AGENTS.md` 和 `.agentlab/skills/` 会自动进它的 system prompt。下一步：M10 剩余的 MCP 编排层与 CLI 接线（`mcp_client.py` 已落地，3.30），然后 M11 程序化接口。**
+一句话：**`agentlab` 现在能在终端里真干活了——`agentlab "把 README 前 3 行概括一下"` 它会自己调 `read_file`、回填结果、逐字打出回答，下一句话还接得上上一句。它也能跑命令：命令先过策略（allow / prompt / forbidden），该问的当场把完整命令摆到面前，放行后套 bwrap 沙箱（工作区外只读、断网）物理隔离；也能读网页和接口（fetch，只发 GET、不带凭据）；工作区 `.agentlab/mcp.toml` 里配的外部 MCP 服务（stdio / HTTP）会在每次 run 开始时自动连上、工具以 `mcp__` 前缀名进模型工具箱。项目里的 `AGENTS.md` 和 `.agentlab/skills/` 会自动进它的 system prompt。下一步：M11 程序化接口。**
 
 ---
 
@@ -54,6 +54,7 @@ MyAgent/
 │   │   ├── command_policy.py ← ✅ 命令审批策略：allow/prompt/forbidden + 自检（M8）
 │   │   ├── sandbox.py      ← ✅ bwrap 三档沙箱 argv 拼装（M9）
 │   │   ├── mcp_client.py   ← ✅ MCP 客户端：JSON-RPC 配对 + stdio/HTTP 双 transport（M10，3.30）
+│   │   ├── mcp_manager.py  ← ✅ MCP 编排层：配置读取 + required/optional + 工具适配（M10，3.31）
 │   │   └── builtin/        ← ✅ 内置工具
 │   │       ├── fs.py       ← ✅ 5 个文件工具（441 行，无权限层）
 │   │       ├── shell.py    ← ✅ 命令执行：策略→审批→沙箱（277 行）
@@ -522,7 +523,7 @@ hist=0 text='阿飞'
 
 ### 3.10 `frontend/index.html`（对话测试台，约 14 KB）
 
-> **2026-11-27 已删除**：网页测试台随 Web 壳一起移除。保留本节是因为“单文件、零构建、无 CDN”的实验结论，
+> **2026-11-27 已删除**：网页测试台随 Web 壳一起移除。保留本节是因为"单文件、零构建、无 CDN"的实验结论，
 > 对将来任何界面（包括 CLI 的渲染）仍然成立。
 
 一句话职责：**让人用鼠标就能把 `/chat` 的每条返回都看全**，不用背 curl 参数。
@@ -1346,7 +1347,30 @@ shell.py 执行前先查策略：`forbidden` 直接拒（带原因）、`allow` 
 - **连接断裂必有交代**：stdio 进程退出（`_watch`）、stdout EOF（`_read_loop`）、HTTP 网络错误（`_write_loop`）三条路都汇到 `fail_all`，等在途请求全部判失败——不报出来，主循环会永远挂着。
 - **每次 run 连接一次、用完断开**：不跨 run 保持长连接，和"每个任务重建 AsyncClient"同一条思路——简单，代价是一次 TCP / 一次子进程 spawn。
 
-故意没做：**resources / prompts / elicitation / sampling 全部不做**（server 主动发来请求回 `-32601`，收到通知忽略只留 debug 日志）；**不保持 HTTP 长连接推通知**（拿到自己那条响应就关流）；**编排层与工具适配**——`mcp.py`（启动编排、required/optional）、把 MCP 工具适配成 `Tool` 注册进 registry、CLI 的 mcpServers 配置，都是下一个文件的事。
+故意没做：**resources / prompts / elicitation / sampling 全部不做**（server 主动发来请求回 `-32601`，收到通知忽略只留 debug 日志）；**不保持 HTTP 长连接推通知**（拿到自己那条响应就关流）。
+
+### 3.31 `tools/mcp_manager.py`（392 行）：MCP 编排层——配置读取 + 启动编排 + 工具适配
+
+`mcp_client.py` 管**一个**连接怎么说协议，这个文件管**一批**连接怎么编排进 agent。四个部分：
+
+| 结构 | 行 | 职责 | 取舍 |
+|---|---|---|---|
+| `McpServerConfig` | 108-129 | 一条 server 配置：stdio（command/args/env/cwd）与 HTTP（url/http_headers/bearer_token_env_var）二选一 | frozen dataclass；共享 startup_timeout_sec（默认 10）/ tool_timeout_s（默认 120）/ required |
+| `load_mcp_servers` | 133-160 | 读 `<工作区>/.agentlab/mcp.toml` 的 `[mcp_servers]` 段 | 文件不存在返回空元组（不打日志）；坏条目警告跳过 |
+| `McpTool` | 203-242 | 一个 MCP 工具 → `Tool` 协议：name 合成 `mcp__<server>__<tool>`、参数补缺、结果转文本 | 回程传 `_raw_name` 原名，不拆字符串 |
+| `McpManager` | 286-392 | 启动编排：逐个连接 → 拉工具 → 注册；`start`/`close` | required 失败抛 McpStartupError 中止 run；close 幂等 |
+
+- **工具名加前缀** `mcp__<server>__<tool>`（对齐 codex 的命名空间做法）：两个 server 各有一个 `read` 工具时不打架，模型也知道工具来自外部服务；server/工具名里的非法字符（空格、点）统一洗成 `_`，不洗的话名字进不了 OpenAI 的 function 声明。
+- **required / optional**（对齐 codex 语义）：optional 起不来 → 警告跳过、工具不上架；required 起不来 → `McpStartupError` 中止本次 run——`repl.py` 加了专属分支显示"MCP 服务起不来"，不落进"这是实现问题"的兜底分支。
+- **inputSchema 补缺**：MCP 允许 schema 缺 `properties`（协议合法），OpenAI 的函数声明硬性要求 `type: object` + `properties` 对象，缺了会 400——适配时补上。
+- **结果一律转文本**：text 块拼接，非文本块（image/audio/resource）标一句"没有取回来"；`isError: true` 转 `ToolResult(is_error=True)`（结果的一部分，模型需要看到）。
+- **连接每次 run 重建**：CLI 每 run 用 `asyncio.run()`（连接绑定事件循环），所以没有跨 run 长连接；代价是一次子进程 spawn / 一次 TCP，换来 start 失败时资源必然被 finally 的 `close` 收干净。
+- **坏工具不拖垮 server**：单个工具注册失败（schema 非法 / 名字撞车）警告跳过，同 server 的其他工具照常上架。
+- **config 每 run 重读**：和 command_policy 同一条理由——文件小，随手改不用重启进程。
+
+接线（`assemble.py`）：`_ask` 里在注册完内置工具后 `McpManager(load_mcp_servers(options.root))`，`try: await mcp_manager.start(tool_registry)` 后再建 Agent；`finally` 里 `mcp_manager.close()` 与 `client.aclose()` 并排。SYSTEM_PROMPT 加了一句 MCP 工具说明。
+
+验证（/tmp 假 server + tmp 工作区写 mcp.toml，7 组全过）：config 解析（好条目进 / 缺 transport 与坏 args 跳过）、全链路（3 工具挂载、name 消毒、schema 补缺、echo 调用、isError 转换）、optional 起不来跳过、required 起不来中止、HTTP server 挂载 + 调用（顺带复验 202 通知响应）、装配冒烟（`_ask` 在 required 失败时中止 + finally 无任务泄漏）；ruff + mypy 全绿（顺手清掉了 agentlab 全域的既有 lint 问题）。
 
 ## 4. 里程碑
 
@@ -1361,7 +1385,7 @@ shell.py 执行前先查策略：`forbidden` 直接拒（带原因）、`allow` 
 | M7 | 流式输出（逐 token 打字机） | ✅ 2026-12-02：`stream_completion` 契约 + SSE 解析 + `TextDelta` 事件 + 打字机渲染（3.26） |
 | M8 | 上下文与审批（对齐 codex） | ✅ 2026-12-03/04：AGENTS.md 项目指令 + command_policy（allow/prompt/forbidden + 自检 + `--check-policy`）（3.27） |
 | M9 | sandbox（OS 级隔离） | ✅ 2026-12-07：bwrap 三档（read-only / workspace-write / danger-full-access）（3.28）；已知缺陷记 8.5，M10–M12 后统一迭代 |
-| M10 | 可扩展：skills + MCP | 🟨 skills ✅ 3.29；MCP 客户端 ✅ 3.30（mcp_client.py：JSON-RPC 配对 + stdio/HTTP）；编排层（mcp.py）+ 工具适配 + CLI 接线待做 |
+| M10 | 可扩展：skills + MCP | ✅ 2026-12-09：skills 3.29、客户端 3.30（mcp_client.py）、编排层 + CLI 接线 3.31（mcp_manager.py：required/optional、mcp__ 前缀、`.agentlab/mcp.toml`） |
 | M11 | 程序化接口 | ⬜ `exec --json` / JSONL / SDK，对标 codex 的 exec + sdk/ |
 | M12 | 会话 + 生态 | ⬜ fork / archive / slash commands 扩充 / 多 agent / 插件 |
 
@@ -1371,7 +1395,7 @@ shell.py 执行前先查策略：`forbidden` 直接拒（带原因）、`allow` 
 
 已完成：M1–M9 + M10 skills。`agentlab` 现在能读写工作区、跑命令（策略 → 审批 → 沙箱三层）、读网页、逐字流式回答，还会自动读项目的 `AGENTS.md` 与 `.agentlab/skills/` 技能目录。
 
-1. **M10 剩余：MCP 编排层与接线**——客户端 `mcp_client.py` 已落地（3.30，JSON-RPC 配对 + stdio / HTTP 双 transport，假 server 离线验证）；接下来是启动编排（`mcp.py`：required / optional、把 MCP 工具适配成 `Tool` 注册进 registry）与 CLI 配置（mcpServers 项），做完 M10 收官。
+1. **M10 已收官（2026-12-09）**：skills（3.29）+ MCP 全链路（3.30 客户端 / 3.31 编排层 + CLI 接线，假 server 离线验证 7 组全过）。真实 server 的端到端验证留给使用者配一个真 MCP server 手测。
 2. **M11 程序化接口**：`exec --json` / JSONL / SDK，对标 codex 的 exec + sdk/，让 agent 可被脚本 / 库调用。
 3. **M12 会话 + 生态**：fork / archive / delete / queue、slash commands 扩充（目前只有 `:q` / `:reset` / `:sessions` / `:help`）、多 agent（spawn_agent + message board）、plugins / hooks / config 体系。
 4. **8.5 已知缺陷统一迭代**（等 M10–M12 推完后）：shell 沙箱断网无 opt-in 通道、fetch 无 network policy、沙箱未做 seccomp/landlock、沙箱不挡「读」敏感路径。
@@ -1422,7 +1446,7 @@ M2 进展：`tools/base.py` ✅（3.6）→ `registry.py` ✅（3.11）→ `buil
 | 2026-11-19 | `truncate_output` 由"按字符硬切"改为"切口对齐行边界 + `head_ratio` 可调"（188 行）：半行会让模型误判结构、`edit_file` 匹配失败。重新验证 8 项、ruff、mypy 全绿；截断的分页解法列为后续验收项 |
 | 2026-11-20 | 新增 `tests/integration/`（conftest 32 行 + 4 个用例 109 行）：只测跨真实边界的契约；默认 `-m "not integration"` 不跑，缺 key 自动 skip。真 key 首跑 `4 passed in 2.29s`，**M1 收尾** |
 | 2026-11-20 | 配置踩坑：根目录 `pytest.ini` 优先级高于 `pyproject.toml`，写进 pyproject 的 `markers`/`addopts` 完全不生效。配置集中到 `pytest.ini`，pyproject 里的 pytest 段落整段删除 |
-| 2026-11-20 | 口径调整：集成测试**默认就跑**（删除 `addopts = -m "not integration"`），marker 只用于 `-m "not integration"` 选择性排除——几分钱不值得换来“真实边界永远没人测” |
+| 2026-11-20 | 口径调整：集成测试**默认就跑**（删除 `addopts = -m "not integration"`），marker 只用于 `-m "not integration"` 选择性排除——几分钱不值得换来"真实边界永远没人测" |
 | 2026-11-20 | **验证方式改为服务化**：删除 `tests/` 与 `pytest.ini`（`testpaths` 指向已删目录会报错）。理由：需要的是"改完重启、发请求看真实往返"，不是断言 |
 | 2026-11-20 | 新增根目录 `main.py`（175 行）：FastAPI + uvicorn，`/health` + `/chat`。实测 `/chat` 1.2s 返回真实回答、缺 `text` 返回 422；依赖新增 `fastapi`、`uvicorn` |
 | 2026-11-20 | 修 venv 搬迁残留：`.venv` 是从 `/home/afei/agentlab/.venv` 整体搬来的，`activate` 与 18 个 console script 里写死了旧路径——`source` 后 PATH 前端是**不存在的目录**，`python` 落到 conda base（`ModuleNotFoundError: uvicorn`），提示符却照常显示 `(.venv)`。批量改回新路径后 `which python` → `.venv/bin/python`，`mypy`/`ruff` 也可直接执行 |
@@ -1445,7 +1469,7 @@ M2 进展：`tools/base.py` ✅（3.6）→ `registry.py` ✅（3.11）→ `buil
 | 2026-11-27 | **新增 `agentlab/policy.py`（117 行）：工具权限**（`registry.py` 226→245 行，加 `guard` 钩子与第 4 道守门；`fs.py` 509→536 行，`_Workspace` 收 `deny` 回调、遍历跳过；`main.py` 378→384 行装配）。默认拒绝 `.env` / `.env.*` / `log/` / `secrets/` / `*.pem` / `*.key`。两层同规则：registry 挡"点名要"，工作区 `files()` 与 `_walk()` 挡"遍历扫到"——只做一层会漏。拒绝走 `ToolResult(is_error=True)`，模型能看到理由换条路。自测发现只挡直连、`grep` 仍能扫出 `.env` 与 `log/`，补上遍历层后修复。实测 10 条规则判断 + 6 个工具调用全对；真实服务里让模型读 `.env`，它收到"策略禁止访问"并如实回报，凭据未进 prompt。第 7 节"模型读 `log/`"标记为已修 |
 | 2026-11-27 | **重构：删掉 `agentlab/policy.py`，路径规则并进 `fs.py`（`PathRules`）**（`fs.py` 536→611 行，`registry.py` 245→231 行，`main.py` 384 行不改结构）。起于设计讨论：`policy.py` 自称"策略中枢"，实际只是路径黑名单，却被迫承担三层不同的事（禁工具、猜 `path` 参数、规范化路径），而规范化需要工作区根、它拿不到 → 只能比原始串。实测确认漏洞：`read_file docs/../log/a.log` 返回放行，而 `resolve()` 折叠后就是 `log/a.log`，文件真能读到。现在只有一个执行点：`_Workspace.resolve()` 拦完越界紧接着 `_check()` 查规则，5 个工具的 6 处路径入口全走它；遍历仍走 `files()`/`denied()`，两条路共用 `PathRules.hits`。`registry` 删掉 `Guard` 钩子与第 4 道守门（七道→六道）。验证：规则层 9 条判断、工具层 10 个调用（含 3 种 `..` 变体全被拒、写 `log/` 未创建文件、越界仍由第一层拦）；真实服务里模型读 `.env` 被拒并如实回报，grep 全仓搜 `AGENTLAB_API_KEY` 的 8 处命中全是文档与代码里的变量名 |
 | 2026-11-27 | **撤掉权限层，`policy.py` → `PathRules` → 无**（`fs.py` 611→518 行、`registry.py` 233 行、`main.py` 384→378 行、`policy.py` 删除）。上一轮刚把 `policy.py` 压成 `fs.PathRules` 并封了 `..` 绕过，但用户仍判定设计不对——理由成立：它本质是 30 行字符串匹配，却被摆成"策略中枢"，为此背了 `denied_tools`（零使用）、`path_arg` 猜测（加 `shell` 即静默失效）、路径规范化（拿不到 `root`，只能做一半）三件不属于一层的事；且目标形态改为 CLI 后，硬隔离让位于可解释的审批。现在 `_Workspace` 只保留越界检查（明确注释为"功能边界，不是权限边界"），`make_file_tools(root)` 不再收规则，registry 六道守门不含权限，启动日志不再打印禁止路径。验证：`.env` 与 `log/` 恢复可读可搜（预期，非回归），越界读写仍被拦且文件未被创建；服务重启 + 真实请求 `read_file README.md` 正常。已知问题里两条暴露面标回未解决 |
-| 2026-11-27 | **删除 Web 前后端，只保留 CLI 形态**（`main.py` 378 行、`frontend/index.html` 约 14 KB、`serve.sh` 全删；`pyproject.toml` 去掉 `fastapi` / `uvicorn`，mypy `files` 只剩 `agentlab`）。理由：目标改为本地单用户 work agent 后，HTTP 的三个卖点（远程访问、多会话复用、`/docs` 交互页）都不再需要，而代价是真的——多一层传输就多一套错误码、日志分诊和前端状态，而审批在终端里只是一个 `input()`。删后仓库暂无入口，验证改为 20 行脚本直调 `Agent.run()`（实测“读 README 前 5 行并概括”→ `steps=2`、in 2251 / out 106）；期间踩到 `load_dotenv()` 在 stdin 脚本里 `find_dotenv()` 断言失败的坑，改为显式 `.env` 路径 |
+| 2026-11-27 | **删除 Web 前后端，只保留 CLI 形态**（`main.py` 378 行、`frontend/index.html` 约 14 KB、`serve.sh` 全删；`pyproject.toml` 去掉 `fastapi` / `uvicorn`，mypy `files` 只剩 `agentlab`）。理由：目标改为本地单用户 work agent 后，HTTP 的三个卖点（远程访问、多会话复用、`/docs` 交互页）都不再需要，而代价是真的——多一层传输就多一套错误码、日志分诊和前端状态，而审批在终端里只是一个 `input()`。删后仓库暂无入口，验证改为 20 行脚本直调 `Agent.run()`（实测"读 README 前 5 行并概括"→ `steps=2`、in 2251 / out 106）；期间踩到 `load_dotenv()` 在 stdin 脚本里 `find_dotenv()` 断言失败的坑，改为显式 `.env` 路径 |
 | 2026-11-27 | **新增 `agentlab/cli.py`（322 行）：终端客户端，`agentlab` 命令可用**。REPL（一个进程一个会话、历史在内存）+ 一次性模式（`agentlab "任务"`）；回答用 `rich.Markdown`，轨迹一行一个工具调用（按 `user` 消息切本轮，不按长度），末尾一行账（步数 / in / out / 缓存 / 耗时 / 模型）；`-C` 换工作区根（不改进程 cwd）、`--max-steps`、`--model`、`-v` 打开 `[loop]`/`[think]` 日志。每个任务重建 `AsyncClient`：`asyncio.run` 每次新建 loop，换来 Ctrl-C 干净中断。实测：一次性模式 `steps=2`、多轮记住 `42`、`--max-steps 1` / 缺 key / 工作区不存在三条错误路径均无 traceback。另外发现模型会自作主张写 `MEMORY.md`，默认 system prompt 补了"不要新建记忆/笔记文件" |
 | 2026-11-27 | **新增 `agentlab/events.py`：run 过程事件，边跑边说**（`loop.py` +58 行、`cli.py` +41/-25 行、`events.py` 约 150 行）。四个事件 `StepStarted` / `AssistantReplied` / `ToolCallStarted` / `ToolCallFinished`，`type` 分别是 `step_start` / `assistant_reply` / `tool_call` / `tool_result`；字段只有标量与 `Usage`，为 4.14 R4 的 JSONL 落盘留好形状。`Agent.run(..., on_event=)` 逐个发出；`_emit` 吞掉订阅者异常只记日志（画不出来不该丢结果）。CLI 侧 `_stream_handler` 边跑边画：`· 第 N 步` / `↳ 工具 参数` / `✓ 工具 · 94 字符`，收尾 `_render` 只留回答与账，`_trail` 删除（否则轨迹会被打两遍）。两条取舍：工具结果只发 `chars` 不发正文（正文已在轨迹与会话，两个真相必然对不上）；不做逐 token 流式（要动 `LLMClient.complete` 返回类型）。验证：真实任务输出 `· 第 1 步 / ↳ read_file {...} / ✓ read_file · 94 字符 / · 第 2 步 / 回答 / 2 步 · in 2450`；REPL 两轮仍接得上历史（首轮 in 2442，第二句 in 1335）；ruff + mypy 15 文件全绿 |
 | 2026-11-28 | **新增 `agentlab/tools/builtin/shell.py`（267 行）+ 审批回路（3.16）**。`Shell` 固定 cwd 为工作区根，`create_subprocess_shell` + `start_new_session`，超时 `killpg` 连子孙进程一起杀；stdout/stderr 分开标记、退出码写头部、超长走 `truncate_output`（16k，头 0.3）。审批 `Approver` 由 CLI 注入，无回调/非 TTY 一律拒绝（fail-closed）；CLI `_approval` 打印"即将执行 $ 命令"、`to_thread` 读 y/N、每 run 一把锁串行化。`Tool.tool_timeout_s` 允许覆写，`Shell` 设 3600 秒——基类默认的 30 秒会把"人思考"算成工具超时。6 条危险模式直接拒，docstring 明确"不是安全边界"。验证：脚本 12 项（cwd / stderr / exit 3 / 无审批 / 拒绝 / 危险判断 / 正常 `rm -rf build/` 不误挡 / 超时无残留 / 截断）+ 端到端两条（非 TTY 拒绝后模型如实报告；伪 TTY 喂 y 执行 `echo hello`，2 步、退出码 0） |
@@ -1473,6 +1497,8 @@ M2 进展：`tools/base.py` ✅（3.6）→ `registry.py` ✅（3.11）→ `buil
 | 2026-12-07 | **M8/M9 标记完成，goal-and-design 新增 8.5 已知缺陷**（`7284acb`）：沙箱断网无 opt-in、fetch 无 network policy、未做 seccomp/landlock、不挡读敏感路径——M10–M12 推完后统一迭代 |
 | 2026-12-08 | **M10 skills**（`dc2dbfe`，新增 `cli/skills.py` 104 行）：`<工作区>/.agentlab/skills/<名>/SKILL.md`（YAML frontmatter 的 name/description + 正文），三级披露——目录（名称+简介+正文路径）注入 system prompt、正文按需 read_file（技能在工作区内天然读得到）、references/scripts 第一版不特殊处理；手写迷你 frontmatter 解析（两个单行标量字段，不引 yaml 依赖）；坏技能跳过只记警告，`name` 缺省用目录名。验证：临时技能目录发现 1 个技能、缺 description 的坏技能被跳过并记警告、目录段正确拼进提示词；ruff + mypy 全绿。**MCP 留待下一步** |
 | 2026-12-08 | **M10 MCP 客户端**（新增 `tools/mcp_client.py` 629 行，未提交）：`McpClient`（initialize → tools/list → tools/call）+ `_JsonRpcEngine` 配对引擎 + `StdioTransport`（spawn 子进程、逐行 JSON）/ `HttpTransport`（streamable HTTP：POST JSON 或 SSE、`Mcp-Session-Id` 头）；transport 不认识配对层：`connect(on_message, on_disconnect) -> send` 回调式接线（review 两轮收紧：函数名动词开头、字段名点明角色、去掉 transport→session 循环依赖）；错误两类：`McpStartupError`（连接层，上层按 required/optional 决策）与 `McpToolError`（单次调用，回填模型）。对齐 codex 语义：协议版本只宣告 2025-03-26（收 2025-03-26 / 2024-11-05）、initialize 后必发 `notifications/initialized`、`isError: true` 当结果不当异常、未订阅能力收到请求回 -32601、通知忽略。**第三轮 review 修复**（A1-A3/B4/B5/C6/C7/C9/C11/C12）：stdio `start_new_session`+`killpg` 杀进程组（npx 孙进程握着管道会让 close 挂死，同 shell.py）；HTTP close cancel 并收尸 writer 任务（否则任务泄漏 + close 后调用永久挂起）；connect 握手失败先关 transport 再抛（可安全重试）；断连按阶段转异常——transport 报内部 `_ConnectionLost`，启动期转 `McpStartupError`、运行期转 `McpToolError`；engine 记 `_failure`，断连后新请求直接拒绝（fail-closed）；HTTP 通知响应（202/204 空 body）不解析 body（原来会误判非 JSON 连接断）；transport 类型收紧、assert 换明确异常、SSE 冗余条件清除。验证：/tmp 假 server 五套脚本——stdio 全链路（握手/list/echo/isError）、四类失败、HTTP 纯 JSON + SSE 双路径、握手超时 1.0s 精确触发、反向请求回拒、修复专项（孙进程 kill 不挂死 / writer 任务无泄漏 / 失败重连 / 断连后拒发）；ruff + mypy 全绿。编排层（mcp.py）与 CLI 接线下一步 |
+| 2026-12-09 | **M10 收官：MCP 编排层 + CLI 接线**（新增 `tools/mcp_manager.py` 392 行，未提交）：`McpServerConfig` + `load_mcp_servers`（读 `.agentlab/mcp.toml` 的 `[mcp_servers]` 段，坏条目警告跳过）+ `McpTool`（工具名合成 `mcp__<server>__<tool>`、inputSchema 补缺 `properties`、结果转文本）+ `McpManager`（required 失败中止 / optional 跳过，close 幂等）。接线：`assemble._ask` 在注册内置工具后 `start(registry)`、finally 里 `close`；`repl.py` 给 `McpStartupError` 加专属分支（required 起不来是配置问题，不落"实现问题"兜底）；SYSTEM_PROMPT 加 MCP 说明。连接每次 run 重建（跟随 `asyncio.run` 架构）。修了一个自己写的 bug：args 缺省（HTTP 不配 args）被误判成"类型错误"。顺手清掉 agentlab 全域既有 lint 问题（6 文件 import 排序 + 5 处长行）。验证：/tmp 假 server + tmp 工作区 7 组全过（config 解析 / 全链路挂载与调用 / name 消毒 / schema 补缺 / isError 转换 / optional 跳过 / required 中止 / HTTP 挂载 / 装配冒烟无泄漏）；ruff + mypy 全绿。M10 收官，下一步 M11 程序化接口 |
+| 2026-12-10 | **存储坐标两化 + 两级合并（未提交）**：手测暴露「启动目录」坐标（`.env` 跟 cwd 走，cd 换目录静默丢 key），定案见 goal-and-design 4.15。改动：① `.env` 回退链 `_load_env_files`（`<root>/.env` 优先 + `~/.agentlab/.env` 兜底，load_dotenv 不覆盖已有变量所以先读先赢）；② `AGENTS.md` 三级合并（`~/.agentlab/AGENTS.md` → `<root>/AGENTS.md` → `<root>/AGENTS.override.md`，顺序即优先级）；③ skills 两级（`load_skills` 扫 home + root 同名项目覆盖；**全局级注入正文**——home 在 read_file 沙箱外读不到，所以全局技能注入式、项目级按需读，`_strip_frontmatter` 去元数据）；④ mcp.toml 两级（`load_mcp_servers` 扫 home + root 同名 server 项目覆盖，抽 `_load_from_file`）；⑤ output_archive 加 7 天清理（`_prune_expired`，构造实例时清，mtime 过滤天然不误删）。修了自己引入的两个笔误（keyword-only 调用漏参数、home 路径多拼一层 `.agentlab`）。验证：/tmp/test_two_level.py 5 组全过；旧回归（manager 5 + asm 2 + 四套 9/8/2/5）全过（旧脚本加 HOME 隔离以适配两级读取）；ruff + mypy 全绿 |
 
 ### 2026-11-18 的两条调整
 

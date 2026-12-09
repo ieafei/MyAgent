@@ -33,6 +33,7 @@ from collections.abc import Mapping, Sequence
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
 
+from agentlab.core.types import ToolCallBlock, ToolDefinition, ToolResultBlock
 from agentlab.tools.base import (
     DEFAULT_MAX_CHARS,
     OutputSink,
@@ -41,7 +42,6 @@ from agentlab.tools.base import (
     ToolResult,
     truncate_output,
 )
-from agentlab.core.types import ToolCallBlock, ToolDefinition, ToolResultBlock
 
 log = logging.getLogger("agentlab.tools")
 

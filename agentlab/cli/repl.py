@@ -15,13 +15,13 @@ from typing import NamedTuple
 
 from rich.console import Console
 
-from ..core.textutil import strip_unencodable
-from ..llm.base import AuthError, LLMError
 from ..core.loop import StepLimitError
-from ..storage import AgentRunUsage, Session, SessionStore
+from ..core.textutil import strip_unencodable
 from ..core.types import AgentResult
-
-from .assemble import _Options, _ask
+from ..llm.base import AuthError, LLMError
+from ..storage import AgentRunUsage, Session, SessionStore
+from ..tools.mcp_client import McpStartupError
+from .assemble import _ask, _Options
 from .render import _KEY_HINT, _approval, _print_sessions, _render, _stream_handler
 
 log = logging.getLogger("agentlab.cli.repl")
@@ -237,6 +237,11 @@ def _run(
         if "AGENTLAB_API_KEY" not in str(exc):  # 适配器自己已经说了缺 key 就别复读
             console.print(f"[dim]{_KEY_HINT}[/]")
         error = exc
+    except McpStartupError as exc:
+        # required MCP server 起不来：配置问题（改 .agentlab/mcp.toml），不是实现 bug，
+        # 所以不给"这是实现问题"的提示、也不留 traceback。
+        console.print(f"[red]MCP 服务起不来[/]：{exc}")
+        error = exc
     except LLMError as exc:
         # 类名比 message 有用：RateLimitError 等一分钟、NetworkError 查网络，动作不同。
         console.print(f"[red]{type(exc).__name__}[/]：{exc}")
@@ -252,7 +257,9 @@ def _run(
     elapsed_ms = int((time.perf_counter() - started) * 1000)
     try:
         if result is not None:
-            run_usage.append_result(result, session_id=session.id, prompt=text, elapsed_ms=elapsed_ms)
+            run_usage.append_result(
+                result, session_id=session.id, prompt=text, elapsed_ms=elapsed_ms
+            )
         elif error is not None:
             # 步数由调用方传：只有 `StepLimitError` 自带真实步数，其余几支确实不知道走了
             # 几步，给 0 并在汇总里表现为"token 是下限"。在这里 `getattr` 猜的话，
