@@ -273,8 +273,8 @@ class AgentResult:
     `messages` 是完整轨迹，含所有 tool 结果，回放/排查都靠它；
     `usage` 是**所有轮次之和**，而不是最后一轮——账要算全。
 
-    放在 types.py 而不是 loop.py：它是纯数据，没有流程。存储层（`storage/run_usage.py`）
-    要引用它做账，若留在 loop.py，存储层就得反向依赖执行层。
+    放在 types.py 而不是 agent.py：它是纯数据，没有流程。存储层（`storage/run_usage.py`）
+    要引用它做账，若留在 agent.py，存储层就得反向依赖执行层。
     """
 
     last_llm_text: str

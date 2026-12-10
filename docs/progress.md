@@ -37,7 +37,7 @@ MyAgent/
 │   │   ├── types.py        ← ✅ 数据契约（OpenAI 格式）
 │   │   ├── textutil.py     ← ✅ 编码安全 + 压平截断（原 encodable）
 │   │   ├── events.py       ← ✅ 事件流（M7 起含 TextDelta）
-│   │   ├── loop.py         ← ✅ agent 主循环（M7 起走流式）
+│   │   ├── agent.py        ← ✅ agent 主循环（M7 起走流式）
 │   │   └── context.py      ← ✅ 上下文预算：超 token 先压早期工具结果，再成对丢消息
 │   ├── llm/                ← 模型适配层
 │   │   ├── base.py         ← ✅ 错误分类 + LLMClient 契约（含 stream_completion）
@@ -58,14 +58,17 @@ MyAgent/
 │   │   └── builtin/        ← ✅ 内置工具
 │   │       ├── fs.py       ← ✅ 5 个文件工具（441 行，无权限层）
 │   │       ├── shell.py    ← ✅ 命令执行：策略→审批→沙箱（277 行）
-│   │       └── fetch.py    ← ✅ GET 网页/接口，二进制拒收（249 行）
+│   │       ├── fetch.py    ← ✅ GET 网页/接口，二进制拒收（249 行）
+│   │       └── memory.py   ← ✅ 跨会话记忆写路径：save_memory 工具
+│   ├── assembly/           ← ✅ 装配层（2026-12-11 从 cli/ 分出）
+│   │   ├── assemble.py     ← ✅ 装配：每 run 重建客户端/注册表/Agent
+│   │   ├── skills.py       ← ✅ 技能发现与目录格式化（M10）
+│   │   └── memory.py       ← ✅ 跨会话记忆读路径：load + format
 │   └── cli/                ← 终端客户端（原 cli.py 拆包）
-│       ├── __init__.py     ← ✅ 入口：参数解析 / .env / system prompt 三层拼装
+│       ├── __init__.py     ← ✅ 入口：参数解析 / .env / system prompt 四段拼装
 │       ├── __main__.py     ← ✅ `python -m agentlab`
-│       ├── assemble.py     ← ✅ 装配：每 run 重建客户端/注册表/Agent
 │       ├── repl.py         ← ✅ REPL 交互循环 + 一轮 run
-│       ├── render.py       ← ✅ 渲染：打字机 / 账 / 会话与策略列表 + 审批交互
-│       └── skills.py       ← ✅ 技能发现与目录格式化（M10）
+│       └── render.py       ← ✅ 渲染：打字机 / 账 / 会话与策略列表 + 审批交互
 ├── docs/
 │   ├── goal-and-design.md  ← 目标与实现方式
 │   ├── working-agreement.md← 协作约定（怎么写、怎么讲）
@@ -423,7 +426,7 @@ $ curl -s 127.0.0.1:8011/openapi.json | ... → 路径: ['/health', '/tools', '/
 
 设计要点：
 
-- **只做装配**：读 `.env`、造 client、挂路由、把异常翻成状态码。协议转换在 `llm/`、工具在 `tools/`、多轮在 `loop.py`，都不进这里。
+- **只做装配**：读 `.env`、造 client、挂路由、把异常翻成状态码。协议转换在 `llm/`、工具在 `tools/`、多轮在 `agent.py`，都不进这里。
 - **`load_dotenv()` 放在入口**：库只读 `os.environ` 这条边界不破——改进程环境是入口的职责。
 - **client 进程内复用**：`lifespan` 里建一次、退出时 `aclose()`。请求级新建会把连接池的复用全丢掉，每次都重新 TLS 握手。
 - **注册表也在 `lifespan` 里建**：`ToolRegistry()` + `make_file_tools(Path.cwd())`。注册失败（重名 / Schema 非法）直接抛，服务起不来——作者级错误不该等模型点到才发现。挂 `app.state.registry` 而非模块全局：测试时可以起多份互不干扰。
@@ -431,14 +434,14 @@ $ curl -s 127.0.0.1:8011/openapi.json | ... → 路径: ['/health', '/tools', '/
 - **异常翻译成状态码**：`AuthError→401`、`BadRequestError→400`、`RateLimitError→429`、`NetworkError→503`、其余 `502`，body 统一 `{"error": {"type", "message"}}`。调用方看状态码就知道是谁的问题。
 - **`arguments` 原样透出**：它是 JSON 字符串，解析与校验是注册表的职责，路由不越界。
 - **思考放 `Completion.reasoning`，不进 `Message`**：DeepSeek 的 reasoner 明确拒绝回传 `reasoning_content`（400），塞进消息迟早有人把它发回模型。日志里独立一行 `[think]`（截 300 字），全文在响应的 `reasoning` 字段；`wire_to_completion` 同时认 `reasoning_content` 与 `reasoning` 两个键名。
-- **`steps` 字段暴露循环深度**：1 = 一问一答没用到工具，>1 = 主循环执行过工具。`tool_calls` 只反映最后一轮；任务中真正执行过的调用在 `loop.py` 的 `[loop]` 日志与轨迹里。
+- **`steps` 字段暴露循环深度**：1 = 一问一答没用到工具，>1 = 主循环执行过工具。`tool_calls` 只反映最后一轮；任务中真正执行过的调用在 `agent.py` 的 `[loop]` 日志与轨迹里。
 - **步数上限翻成 500**：`StepLimitError` 单独挂 handler，返回 `{"error": {"type": "StepLimitError", ...}}`，不静默给半成品。
 - **`model` 是服务端回显，可能是别名**：`GET /models` 只列 `deepseek-flash`（DeepSeek-V4.1-Flash）与 `deepseek-v4-pro`；写 `deepseek-chat` / `deepseek-reasoner` 也能通，回显统一是 `deepseek-flash`（网关的旧名映射）。判据以 `/models` 的 id 为准。
 - **思考在工具调用时可能缺席**：`deepseek-flash` 的 `reasoning_effort` 默认 `high`，实测纯问答返回 `reasoning_content`，而发起 `tool_calls` 时该字段为空；把 effort 降到 `low` 则工具场景也返回。客户端目前不透传 `reasoning_effort`，用默认值。
 - **`--reload` 需要 `watchfiles`**：当前只装了纯 `uvicorn`，要用它得先 `uv pip install watchfiles`；否则手动 Ctrl-C 重启。
 - **`_setup_logging()` 幂等**：`--reload` 时子进程只 import 模块、不走 `main()`，所以 `lifespan` 里也调一次。不判空就会挂两个 handler、每行日志吐两遍。
 
-### 3.8 `agentlab/loop.py`（文件 7 / 155 行）：agent 主循环
+### 3.8 `core/agent.py`（文件 7 / 155 行）：agent 主循环
 
 一句话职责：**把"模型说要调工具"变成"工具真的被调用、结果真的回到模型"**。前面所有文件都在为这 40 行循环做准备。
 
@@ -1229,7 +1232,7 @@ M6 收官后仓库回到"按层一个文件"的扁平结构，层与层靠文件
 
 1. **契约**（`llm/base.py`）：`LLMClient.stream_completion()` 返回 `AsyncIterator[StreamChunk]`；`StreamChunk` 两个字段二选一——`text` 是正文增量，`completion` 是流结束时的完整结果（含 tool_calls 与 usage）。默认实现直接调 `complete()` 只吐一个结束块，**假客户端因此仍只需实现 `complete`**（不破坏"不联网也能跑完整循环"）。
 2. **解析**（`llm/openai_compat.py`）：`_StreamAccumulator` 累积分片——text 是字符串拼接，`tool_calls` 按 index 累积（`id`/`name` 只出现在第一块，`arguments` 逐段追加）；`finish_reason` / `usage` 只在最后一个 chunk，由调用方收尾时取。错误分类、usage 解析复用非流式同一套逻辑，只是 payload 加 `stream: True`。
-3. **主循环**（`core/loop.py`）：逐块读，非空 `text` 立即发 `TextDelta` 事件；循环结束拿到 `completion` 再走原逻辑。契约保证最后必吐 completion（`assert` 防实现漏了）。
+3. **主循环**（`core/agent.py`）：逐块读，非空 `text` 立即发 `TextDelta` 事件；循环结束拿到 `completion` 再走原逻辑。契约保证最后必吐 completion（`assert` 防实现漏了）。
 4. **渲染**（`cli/render.py`）：`TextDelta` 直接用 `sys.stdout.write` + `flush` 打原文——**不用 `console.print`**：它会每段加换行，还会把文本里的 `[ ]` 当 rich 标记解析。最终回答不再用 Markdown 重画（重画会重复），只补换行收尾、打账。
 
 取舍：工具轮和收工轮都流，`TextDelta` 带 `step` 以便区分；`assistant_reply` 事件保留（工具轮补一个换行收尾，让"↳ 工具"另起一行）。
@@ -1238,7 +1241,7 @@ M6 收官后仓库回到"按层一个文件"的扁平结构，层与层靠文件
 
 两件事，对齐 codex 的上下文与 execpolicy 语义（goal-and-design 8.1 的第 2、3 条）：
 
-**AGENTS.md**（`cli/assemble.py` 的 `_load_project_instructions`）：读 `<root>/AGENTS.md`，再叠加 `<root>/AGENTS.override.md`（个人覆盖，不进 git）拼进 system prompt。system prompt 现在是三层：通用规则（写死）→ 项目指令 → 技能目录（3.29）；`--system` 只覆盖第一层，后两层照常追加——它们描述的是"这个项目怎么干活"。
+**AGENTS.md**（`assembly/assemble.py` 的 `_load_project_instructions`）：读 `<root>/AGENTS.md`，再叠加 `<root>/AGENTS.override.md`（个人覆盖，不进 git）拼进 system prompt。system prompt 现在是三层：通用规则（写死）→ 项目指令 → 技能目录（3.29）；`--system` 只覆盖第一层，后两层照常追加——它们描述的是"这个项目怎么干活"。
 
 **command_policy**（`tools/command_policy.py`，220 行）：判一条命令 `allow` / `prompt` / `forbidden`，只管"判"，不执行、不做审批交互（那些在 shell.py）。规则文件 `~/.agentlab/command_policy.rules`：
 
@@ -1279,7 +1282,7 @@ shell.py 执行前先查策略：`forbidden` 直接拒（带原因）、`allow` 
 
 对齐 codex 的 skills 语义：**技能 = 一个目录，里面一份 `SKILL.md`**（YAML frontmatter 的 `name` / `description` + Markdown 正文）。位置 `<工作区>/.agentlab/skills/<技能名>/SKILL.md`（项目级；用户级留待以后）。
 
-`cli/skills.py`（104 行）做两件事：`load_skills()` 扫目录解析 frontmatter，`format_skills_catalog()` 把清单拼成 system prompt 的一段。**三级披露**（和 codex 一样）：
+`assembly/skills.py`（104 行）做两件事：`load_skills()` 扫目录解析 frontmatter，`format_skills_catalog()` 把清单拼成 system prompt 的一段。**三级披露**（和 codex 一样）：
 
 1. 名称 + 简介 —— 启动时进 system prompt（目录），供模型判断哪个技能适用；
 2. SKILL.md 正文 —— 模型决定用哪个后，用 `read_file` 读（技能在工作区内，天然读得到，不需要特殊注入机制）；

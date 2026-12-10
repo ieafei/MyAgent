@@ -1,8 +1,9 @@
 """装配：一次 run 需要的东西——客户端、工具注册表、`Agent`。
 
-`cli.py` 原来只做三件事（装配 / 对话 / 展示），拆成子包后这一半负责"装配"：
-读环境、建客户端、注册工具、建 `Agent`。它**不该知道终端长什么样**——`approve`
-只透传、不看内容；`on_event` 只转发、不解释。渲染是 `render.py` 的事。
+`cli.py` 原来只做三件事（装配 / 对话 / 展示），2026-12-11 装配部分独立成
+`assembly/` 包后，这一半负责"装配"：读环境、建客户端、注册工具、建 `Agent`。
+它**不该知道终端长什么样**——`approve` 只透传、不看内容；`on_event` 只转发、
+不解释。渲染是 `cli/render.py` 的事。
 """
 
 from __future__ import annotations
@@ -13,21 +14,22 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..core.agent import Agent
 from ..core.events import EventHandler
-from ..core.loop import Agent
 from ..core.types import AgentResult, Message
 from ..llm.base import AuthError
 from ..llm.openai_compat import DEFAULT_BASE_URL, OpenAIClient
 from ..storage import OutputArchive
 from ..tools.builtin.fetch import make_fetch_tool
 from ..tools.builtin.fs import make_file_tools
+from ..tools.builtin.memory import SaveMemory
 from ..tools.builtin.shell import Approver, make_shell_tool
 from ..tools.command_policy import CommandPolicy
 from ..tools.mcp_manager import McpManager, load_mcp_servers
 from ..tools.registry import ToolRegistry
 from ..tools.sandbox import SandboxMode
 
-log = logging.getLogger("agentlab.assemble")
+log = logging.getLogger("agentlab.assembly.assemble")
 
 SYSTEM_PROMPT = """你是运行在用户本机终端里的 agent，工作区根目录是 {root}。
 
@@ -45,7 +47,7 @@ SYSTEM_PROMPT = """你是运行在用户本机终端里的 agent，工作区根�
 命令被拒绝时不要原样重试，换一种做法或直接问用户。
 
 只做用户要求的事：**不要顺手新建记忆、笔记、TODO 这类文件**，也不要改与任务无关的文件。
-真要落盘，先问一句。"""
+真要落盘，先问一句。跨会话记忆（用户偏好、经验教训）走 `save_memory` 工具，不落工作区文件。"""
 
 
 def _load_project_instructions(root: Path) -> str:
@@ -104,6 +106,7 @@ async def _ask(
     for tool in make_file_tools(options.root):
         tool_registry.register(tool)
     tool_registry.register(make_fetch_tool(output_archive))
+    tool_registry.register(SaveMemory())
     # 审批规则每 run 重新读一次：文件很小，换来"随手改了 rules 不用重启进程"。
     command_policy = CommandPolicy.load()
     # approve 只透传，不看内容：`_ask` 的职责是"跑任务"，不该知道终端长什么样。

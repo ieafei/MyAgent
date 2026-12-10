@@ -1,8 +1,8 @@
 """终端客户端入口。
 
 `cli.py` 原来只做三件事（装配 / 对话 / 展示），拆成子包后这里只剩"入口"：参数解析、
-日志、`.env`，把参数交给 `assemble` / `repl` / `render` 三个子模块。真正的活儿不在
-这个文件里。
+日志、`.env`，把参数交给装配层（`assembly`）和 `repl` / `render` 两个界面子模块。
+真正的活儿不在这个文件里。
 
 它自己不当会话，也不当 agent。状态按寿命分三层（goal-and-design 4.14），本文件只活在
 **进程层**：读一行、把任务交给一次 run、把结果画出来。会话内容归 `storage.session`，
@@ -22,12 +22,13 @@ from typing import cast
 from dotenv import load_dotenv
 from rich.console import Console
 
+from ..assembly.assemble import SYSTEM_PROMPT, _load_project_instructions, _Options
+from ..assembly.memory import format_memory_section, load_memory
+from ..assembly.skills import format_skills_catalog, load_skills
 from ..storage import SessionStore
 from ..tools.sandbox import SandboxMode
-from .assemble import SYSTEM_PROMPT, _load_project_instructions, _Options
 from .render import _print_policy_check, _print_session_stats, _print_sessions, _print_stats
 from .repl import _clean_input, _interactive_loop, _resolve_session, _run
-from .skills import format_skills_catalog, load_skills
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -59,6 +60,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     skills_catalog = format_skills_catalog(load_skills(root))
     if skills_catalog:
         system_sections.append(skills_catalog)
+    # 第四段：跨会话记忆（memory）。空记忆也注入机制说明——模型得先知道有
+    # save_memory 工具才会开始积累（见 memory.py 的模块 docstring）。
+    system_sections.append(format_memory_section(load_memory()))
     # argparse 的 choices 已把 args.sandbox 限制在三个合法值里，cast 只是告诉类型检查器。
     sandbox_mode = cast(SandboxMode, args.sandbox)
     options = _Options(

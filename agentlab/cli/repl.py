@@ -15,13 +15,13 @@ from typing import NamedTuple
 
 from rich.console import Console
 
-from ..core.loop import StepLimitError
+from ..assembly.assemble import _ask, _Options
+from ..core.agent import StepLimitError
 from ..core.textutil import strip_unencodable
 from ..core.types import AgentResult
 from ..llm.base import AuthError, LLMError
 from ..storage import AgentRunUsage, Session, SessionStore
 from ..tools.mcp_client import McpStartupError
-from .assemble import _ask, _Options
 from .render import _KEY_HINT, _approval, _print_sessions, _render, _stream_handler
 
 log = logging.getLogger("agentlab.cli.repl")

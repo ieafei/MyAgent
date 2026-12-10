@@ -42,7 +42,7 @@ $ agentlab "把 ~/Downloads 里这个月的发票合并成一个 PDF，金额汇
 ┌────────────────────────────────────────────────┐
 │cli.py   REPL · 流式渲染 · 审批交互             │
 ├────────────────────────────────────────────────┤
-│loop.py  调模型 → 执行工具 → 回填 → 再循环      │
+│agent.py  调模型 → 执行工具 → 回填 → 再循环     │
 ├────────────────────────────────────────────────┤
 │context.py  历史与压缩  session.py  会话        │
 ├────────────────────────────────────────────────┤
@@ -58,14 +58,14 @@ $ agentlab "把 ~/Downloads 里这个月的发票合并成一个 PDF，金额汇
 |---|---|---|
 | M1 | 数据契约、模型客户端 | ✅ 真实请求验证通过 |
 | M2 | 工具系统 + 文件工具 | ✅ 5 个文件工具 + 注册表（六道守门） |
-| M3 | 主循环 | ✅ `loop.py`，多步工具调用已闭环 |
+| M3 | 主循环 | ✅ `agent.py`，多步工具调用已闭环 |
 | M4 | 会话、上下文压缩、CLI、事件流 | ✅ `session.py`、`context.py`、`cli.py`、`events.py`（边跑边说）；权限层做完又撤了，见 [3.14](docs/progress.md) |
 | M5 | 泛化：`shell` + `fetch` | ✅ `shell`+审批（3.16）、`fetch`（3.17）；多根授权工作区（`--allow`）实现后判定不划算、已回滚，见 [变更记录](docs/progress.md) |
 | M6 | 会话落盘与 `--resume`、测试、可观测性 | 🟨 落盘层（JSONL，一会话一文件）+ CLI 接线（`--resume` / `--session` / `:sessions`）完成，测试与可观测性待做 |
 
 已完成：`types.py`（数据契约，OpenAI 格式）、`llm/`（错误分类 + OpenAI 兼容适配器）、
 `tools/`（工具协议、注册表、`workspace.py`、5 个文件工具 + `shell` + `fetch`）、
-`loop.py`（agent 主循环）、`session.py`（会话存储）、`context.py`（上下文预算）、
+`agent.py`（agent 主循环）、`session.py`（会话存储）、`context.py`（上下文预算）、
 `events.py`（过程事件）、`cli.py`（终端客户端）。
 详见 [docs/progress.md](docs/progress.md)。
 

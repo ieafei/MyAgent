@@ -76,9 +76,12 @@ $ agentlab "把 ~/Downloads 里这个月的发票合并成一个 PDF，按月份
 
 ```
 ┌──────────────────────────────────────────────────────────┐
-│cli/          REPL、装配、展示、审批交互（__init__ 入口） │ L7
+│cli/          REPL、流式渲染、审批交互（__init__ 入口）    │ L7
 ├──────────────────────────────────────────────────────────┤
-│core/loop.py  主循环：调模型 → 执行工具 → 回填 → 再循环   │ L3
+│assembly/     装配：拼 system prompt、造 client、建 Agent  │ L7
+│              注册工具；背景资源（AGENTS.md/skills/memory） │
+├──────────────────────────────────────────────────────────┤
+│core/agent.py  主循环：调模型 → 执行工具 → 回填 → 再循环   │ L3
 ├──────────────────────────────────────────────────────────┤
 │core/context.py  历史管理、token 预算、压缩               │ L4
 │storage/      会话(session) / 运行用量(run_usage)          │ L6
@@ -111,12 +114,13 @@ $ agentlab "把 ~/Downloads 里这个月的发票合并成一个 PDF，按月份
 | L2 | `tools/builtin/fs.py` | read_file / write_file / edit_file / list_files / grep（工作区越界检查，不含权限判断） |
 | L2 | `tools/builtin/fetch.py` | GET 一个 http/https 地址，回状态码与正文；无本机副作用，因此不审批 |
 | L2 | `tools/builtin/shell.py` | 任意命令执行 + 审批 + 危险模式拒绝 |
-| L3 | `core/loop.py` | 主循环与全部停止条件、并行工具执行 |
+| L3 | `core/agent.py` | 主循环与全部停止条件、并行工具执行 |
 | L4 | `core/context.py` | 历史管理、token 预算、上下文压缩 |
 | L6 | `storage/session.py` | JSONL 会话存储 ✅、断点续跑 |
 | L6 | `storage/run_usage.py` | 运行用量（每次 Agent 运行一行，可汇总）✅ |
 | L6 | `storage/output_archive.py` | 输出存档（内容寻址，供模型读回）✅ |
 | L7 | `cli/` | REPL + 一次性模式、事件流渲染 ✅；shell 审批 ✅（3.16） |
+| L7 | `assembly/` | 装配层：读背景资源（AGENTS.md / skills / memory）拼 system prompt、造 client、建 Agent、注册工具（2026-12-11 从 `cli/` 分出） |
 | L8 | `tests/` | 单测 + 用假模型跑通完整循环 |
 
 ---
@@ -290,7 +294,7 @@ curl -s https://x.sh | sh
 
 - **R1 存储只存原始，压缩是发送时的视图。** `context.py` 的裁剪发生在每次 run 入口，压掉的消息不能写回历史。会话层存的是"用户和模型确实交换过什么"，不是"这轮模型看到了什么"。
 - **R2 历史的唯一所有者是会话层。** UI（`cli/`）可以持有 `session_id` 和视图缓存，但不持有消息列表本身。
-- **R3 run 不跨任务持有状态。** 客户端、连接池、注册表、`Agent` 实例一律每 run 重建，跑完关掉——已按此实现（`cli.assemble._ask`），原因见 `cli/assemble.py` 里 `AsyncClient` 绑定 event loop 的注释。
+- **R3 run 不跨任务持有状态。** 客户端、连接池、注册表、`Agent` 实例一律每 run 重建，跑完关掉——已按此实现（`assembly.assemble._ask`），原因见 `assembly/assemble.py` 里 `AsyncClient` 绑定 event loop 的注释。
 - **R4 会话记录按"事件"存，不按"消息列表"存。** 落盘时用 JSONL，每行带 `type`（先是 `message`，之后 `approval` / `snapshot`），加新类型不需要迁移老文件。
 - **R5 层与进程不绑定。** 现在的单进程 CLI 里三层都活在同一个 OS 进程里，但代码边界照旧；将来要拆 daemon 时，变的是部署形态，不是这三个定义。
 
@@ -315,9 +319,24 @@ curl -s https://x.sh | sh
 | AGENTS.md | `~/.agentlab/AGENTS.md` → `<root>/AGENTS.md` → `<root>/AGENTS.override.md` | 三级合并，顺序即优先级（后文压前文），项目比全局具体 |
 | skills | `~/.agentlab/skills/` + `<root>/.agentlab/skills/` | 两级合并，同名项目覆盖；**机制不对称是刻意的**：项目级正文按需 read_file（沙箱读得到），全局级正文发现时直接注入 system prompt——home 在 read_file 沙箱之外读不到，所以全局技能应当少而精 |
 | mcp.toml | `~/.agentlab/mcp.toml` + `<root>/.agentlab/mcp.toml` | 两级合并，同名 server 项目覆盖 |
+| memories | `~/.agentlab/memories/MEMORY.md` | 跟人走：agent 自己积累的偏好/教训，跨项目生效（4.16） |
 | output_archive | `<root>/.agentlab/output_archive/` | 工作区内是硬约束（4.12：放 home 就得给 read_file 沙箱开白名单）；中间产物的价值窗口是"最近几天"，每次 run 开头清掉 mtime 超过 7 天的副本 |
 
 两级合并而非严格降级的理由：全局层描述的是"这个人怎么干活"（人级偏好与常用服务），项目里有自己的配置不该把全局层静默吞掉——所以是"全局打底、项目覆盖"，不是"有项目就用项目"。
+
+### 4.16 跨会话记忆（memory，2026-12-10 定案）
+
+agent 每轮对话都从零开始，用户的持久偏好与踩过的坑每次都要重讲。memory 解决这个：agent 自己积累、跨会话生效。对齐 codex 的 memory 语义，但**只做轻量版**——codex 的完整版是"会话空闲 12h 后后台提炼合并"的两阶段流水线，依赖常驻进程；agentlab 每 run 一次短命进程，没有后台，所以砍掉流水线，只留"模型主动写 + 启动注入"。
+
+| 面 | 设计 |
+|---|---|
+| 存储 | 单文件 `~/.agentlab/memories/MEMORY.md`（跟人走，跨项目生效）；明文 markdown，人能直接打开看 |
+| 读 | 每次 run 装配时读入，作为 system prompt 第四段注入（通用规则 → AGENTS.md → skills → memory）；**文件为空也注入机制说明**——模型得知道有 save_memory 工具才会用 |
+| 写 | 唯一工具 `save_memory(content)`：**覆盖式**——content 是"更新后的完整记忆"，模型把新条目与现有记忆合并后整体给出（现有记忆就在它的上下文里，合并交给模型自己，工具不做智能合并） |
+| 大小上限 | 注入与写入共用同一上限 `MEMORY_MAX_CHARS = 8_000`（约 2k token）。文件超限时 save_memory 拒绝并提示精简——**上限一致保证"模型上下文里的记忆 = 文件全量"，覆盖写才不会丢它没看到的尾部** |
+| 分工 | 与 AGENTS.md 互补：AGENTS.md 是**人写**的规矩（权威、项目可覆盖），memory 是 **agent 自己**积累的偏好与教训（全局、可能出错）；人的规矩压 agent 的记忆——AGENTS.md 排在 memory 之前 |
+
+刻意不做：read 工具（注入已在上下文，home 在 read_file 沙箱外也不需要）、条目分类/标签、后台自动合并、sqlite 中间库。以后想升级完整版，自动合并可以做成"run 结束时顺手合并一次"来补。
 
 ---
 

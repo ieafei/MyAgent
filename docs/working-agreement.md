@@ -3,7 +3,7 @@
 > 记录"怎么跟我一起写这个项目"，不是技术设计。
 > 技术上的取舍见 [goal-and-design.md](goal-and-design.md)，进度见 [progress.md](progress.md)。
 >
-> 最后更新：2026-12-08
+> 最后更新：2026-12-11
 
 ---
 
@@ -145,3 +145,55 @@
    角色**：`_pending`（光秃秃，不知道是什么）→ `_pending_requests`（request_id →
    在途请求的映射）；`request_method` → `method_name`（它指调 server 的哪个 JSON-RPC
    方法，不修饰"请求"）。
+
+---
+
+## 11. 功能落地流程图样例：跨会话记忆（memory，2026-12-11 记录）
+
+`memory` 功能的完整读写闭环，作为"一个新功能怎么落地"的活样例存档。设计见
+goal-and-design 4.16；实现分两半——读路径 `agentlab/assembly/memory.py`（装配期
+资源，跟 skills 同构），写路径 `agentlab/tools/builtin/memory.py`（运行时工具，
+跟 fetch / fs / shell 同构）。
+
+```
+                         ┌──────────────────────────────────┐
+                         │        agentlab（人用 CLI）        │
+                         └──────────────────────────────────┘
+  每次 run 启动（读路径）                          模型干活中（写路径）
+  ────────────────────                          ────────────────────
+  cli/__init__.py                     assembly/assemble.py
+       │                                             │
+       ├─ load_memory()                              ├─ 注册 SaveMemory()
+       │    读 ~/.agentlab/memories/MEMORY.md        │     （与 fetch / shell 并列，
+       │    文件不存在或为空 → 返回 ""                │       每 run 注册一次）
+       │                                             │
+       ├─ format_memory_section(content)             │  模型觉得"这事以后用得上"
+       │    拼「## 跨会话记忆」段                     │     └─ 调 save_memory(content)
+       │    有记忆 → 引导语 + 正文                    │            │
+       │    空记忆 → 引导语 + 机制说明                │            ▼
+       │                                             │     SaveMemory.run()
+       ├─ 追加为 system prompt 第四段                │        ├─ 空内容 → fail（给出路）
+       │    通用规则 → AGENTS.md → skills             │        ├─ >8000 字符 → fail（教精简）
+       │    → memory（排最后：人的规矩压 agent 的）     │        ├─ mkdir + write_text 落盘
+       │                                             │        └─ success("已保存 N 字符")
+       ▼                                             │
+  Agent(system_prompt = 四段拼接) ◄──────────────────┘
+       │
+       │  run 结束，进程退出
+       ▼
+  ───────────────────────────────────────────────
+  下次任意目录、任意时间再启动：
+  回到 load_memory()，记忆已在提示词里 → 开口之前就"记得"
+
+  单次 run 的闭环：读（启动注入）→ 写（工具落盘）→ 退出
+  跨 run 的闭环：文件是唯一的接力棒（~/.agentlab/memories/MEMORY.md）
+```
+
+这个样例里能复用的落地范式：
+
+1. **只动三处**：一个新文件装全部逻辑（`memory.py`）+ 装配处两行接线（注入 + 注册）。
+2. **读路径和写路径对称**：读是"启动时读文件拼提示词段"，写是"一个覆盖式工具"，
+   中间不需要数据库、不需要后台任务。
+3. **空状态也注入机制说明**：模型得先知道工具有存在，才会开始积累第一笔。
+4. **大小上限只定义一处**（`MEMORY_MAX_CHARS`），注入和写入共用同一个数——
+   保证"模型上下文里的记忆 = 文件全量"，覆盖写不丢尾部。
