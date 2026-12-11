@@ -465,6 +465,7 @@ agent 每轮对话都从零开始，用户的持久偏好与踩过的坑每次�
 
 - 桌面 app（`codex app`）、app-server、云端托管 —— 是 codex 的可选延伸，不是核心；agentlab 保持「本地 CLI 单进程」。
 - 多模态、产品化运维（doctor / update / daemon）—— 同前，等真到那一步再说。
+- **程序化接口（`exec --json` / JSONL / SDK）**—— 2026-12-10 定调搁置：agentlab 定位「人用 CLI」，脚本化形态等有真实使用方再说。
 
 ### 8.4 后续里程碑（M7 起）
 
@@ -473,9 +474,9 @@ agent 每轮对话都从零开始，用户的持久偏好与踩过的坑每次�
 | **M7 流式输出 ✅** | 逐 token 打字机 | 已落地 |
 | **M8 上下文与审批 ✅** | AGENTS.md + command_policy（对齐 codex：allow/prompt/forbidden + 自检 + --check-policy） | 已落地 |
 | **M9 sandbox ✅** | bwrap 三档（read-only / workspace-write / danger-full-access） | 已落地；联网 opt-in 未做（见 8.5） |
-| **M10 可扩展（skills ✅ / MCP ⬜）** | skills 已落地（.agentlab/skills + 三级披露）；MCP 待做 | 工具与知识可扩展 |
-| **M11 程序化接口** | `exec --json` / JSONL / SDK | 可被脚本 / 库调用 |
-| **M12 会话 + 生态** | fork / archive / slash commands / 多 agent / 插件 | 完整的 Codex 形态 |
+| **M10 可扩展（skills / MCP）✅** | skills（.agentlab/skills + 三级披露）+ MCP（mcp.toml / mcp__ 前缀 / required/optional） | 工具与知识可扩展 |
+| **M11 跨会话记忆 ✅** | 读：启动时注入 `~/.agentlab/memories/MEMORY.md`；写：`save_memory` 工具落盘 | 跨 run 记得住事 |
+| **M12 会话 + 生态（进行中）** | delete / archive / fork / slash commands 扩充；多 agent、插件留待 | 完整的 Codex 形态 |
 
 ### 8.5 已实现功能的已知缺陷（后续统一迭代）
 

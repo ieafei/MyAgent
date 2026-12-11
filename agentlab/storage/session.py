@@ -9,6 +9,10 @@
 
 - `Session` —— 纯数据：一个 id 加一串消息，加两个原地操作（追加、裁剪）。**不碰磁盘。**
 - `SessionStore` —— 它们住哪儿：一个会话一个 `.jsonl` 文件，一条消息一行，只追加。
+  会话只有两态：活动（`{id}.jsonl`）和归档（`archived/{id}.jsonl`），delete_session /
+  archive_session / unarchive_session 只是在这两态之间移动或删掉文件，语义对齐 codex 的
+  `codex delete / archive / unarchive`（archive 只对活动会话生效、unarchive 只对归档
+  生效、delete 两态都能删）。
 
 存储格式（4.14 R4：按事件存，不按消息列表存）::
 
@@ -50,6 +54,17 @@ DEFAULT_DIR = Path.home() / ".agentlab" / "sessions"
 """默认落盘目录。环境变量 `AGENTLAB_SESSIONS` 优先于它（验证脚本与测试用）。"""
 
 DIR_ENV = "AGENTLAB_SESSIONS"
+
+ARCHIVED_DIR = "archived"
+"""归档会话所在的子目录名。目录结构只有一层区分：活动文件直接躺在会话根目录下
+（`~/.agentlab/sessions/20261210-010101.jsonl`），归档的移到根目录下的 `archived/`
+子目录里（`~/.agentlab/sessions/archived/20261210-010101.jsonl`）。根目录就是
+`SessionStore.directory`，不是子目录。
+
+用子目录而不是改后缀：`ids()` 的 glob 天然只扫活动区（不递归），归档会话自动从
+「--resume 接最近」和「:sessions 列表」里消失，不需要任何过滤代码。目录移动还能
+保留 mtime，`-l` 里显示的「最近更新」时间不丢。
+"""
 
 DEFAULT_MAX_MESSAGES = 60
 """单个会话读回时最多留多少条消息。条数不是 token 的精确代理，但能把上下文关在笼子里。"""
@@ -196,7 +211,7 @@ class SessionStore:
         self._max_messages = max_messages
 
     def path(self, session_id: str) -> Path:
-        """会话文件路径。**先校验 id**：这个值会直接拼进文件名。"""
+        """活动会话的文件路径。**先校验 id**：这个值会直接拼进文件名。"""
         if not _ID_RE.match(session_id):
             raise ValueError(
                 f"非法会话 id：{session_id!r}"
@@ -204,11 +219,25 @@ class SessionStore:
             )
         return self.directory / f"{session_id}.jsonl"
 
+    def archived_path(self, session_id: str) -> Path:
+        """归档会话的文件路径。校验和拼法都复用 `path()`，只换目录。"""
+        return self.directory / ARCHIVED_DIR / self.path(session_id).name
+
     def open(self, session_id: str) -> Session:
-        """读回一个会话；文件不存在就返回一个空会话（不建文件）。"""
+        """读回一个**活动**会话；文件不存在就返回一个空会话（不建文件）。
+
+        归档会话这里读不到——`--resume` / `--session` 只该看到活动区，
+        归档区的读回用 `open_archived`。
+        """
         if not self.path(session_id).exists():
             return Session(id=session_id)
-        return self._read(session_id)
+        return self._read(self.path(session_id), session_id)
+
+    def open_archived(self, session_id: str) -> Session:
+        """读回一个**归档**会话；文件不存在就返回一个空会话。与 `open` 对称。"""
+        if not self.archived_path(session_id).exists():
+            return Session(id=session_id)
+        return self._read(self.archived_path(session_id), session_id)
 
     def save(self, session: Session, *messages: Message) -> None:
         """把这一批新消息追加进 `session.id` 的文件，**再**更新内存。
@@ -236,28 +265,86 @@ class SessionStore:
         session.append(*messages)
 
     def ids(self) -> list[str]:
-        """现有会话 id，最近更新的排前面。"""
-        if not self.directory.exists():
+        """现有**活动**会话 id，最近更新的排前面。
+
+        归档区不在里面：glob 不递归，`archived/` 子目录天然被排除——`--resume` 接的
+        最近会话、`:sessions` 的主列表都只看活动区，和 codex 的 resume picker 一致。
+        """
+        return self._ids_in(self.directory)
+
+    def archived_ids(self) -> list[str]:
+        """归档区的会话 id，最近更新的排前面。与 `ids` 对称，供 `-l` 的归档段用。"""
+        return self._ids_in(self.directory / ARCHIVED_DIR)
+
+    def _ids_in(self, directory: Path) -> list[str]:
+        """扫一个目录里的 `*.jsonl`，按 mtime 从新到旧返回 stem（过白名单）。"""
+        if not directory.exists():
             return []
         files = sorted(
-            self.directory.glob("*.jsonl"),
+            directory.glob("*.jsonl"),
             key=lambda p: p.stat().st_mtime,
             reverse=True,
         )
         return [p.stem for p in files if _ID_RE.match(p.stem)]
 
     def latest(self) -> Session | None:
-        """最近更新的那个会话；一个都没有就返回 None。`--resume` 不带 id 时用。"""
+        """最近更新的那个活动会话；一个都没有就返回 None。`--resume` 不带 id 时用。"""
         ids = self.ids()
         return self.open(ids[0]) if ids else None
 
-    def _read(self, session_id: str) -> Session:
-        """逐行读回。坏行记 warning 跳过，不整体失败（截断的最后一行是常态）。"""
-        path = self.path(session_id)
+    def delete_session(self, session_id: str) -> bool:
+        """永久删掉一个会话文件，活动区和归档区都找；删掉了返回 True。
+
+        **不确认**：存储层不做交互，要不要问人是 CLI 的事（对齐 codex：`codex delete`
+        在 CLI 层确认，存储层只管删）。找不到返回 False，调用方负责把话说清楚。
+        """
+        for candidate_path in (self.path(session_id), self.archived_path(session_id)):
+            if candidate_path.exists():
+                candidate_path.unlink()
+                return True
+        return False
+
+    def archive_session(self, session_id: str) -> bool:
+        """活动会话移进 `archived/`。只对活动区生效：归档区没有就返回 False。
+
+        对齐 codex 的 `codex archive`：搜索范围只有 active。移动而不是复制——
+        一个 id 永远只有一个文件，`delete_session` 和 `--resume` 才不会看到两份。
+        """
+        active_path = self.path(session_id)
+        if not active_path.exists():
+            return False
+        archived_path = self.archived_path(session_id)
+        archived_path.parent.mkdir(parents=True, exist_ok=True)
+        active_path.rename(archived_path)
+        return True
+
+    def unarchive_session(self, session_id: str) -> bool:
+        """归档会话移回活动区。只对归档区生效，对齐 codex 的 `codex unarchive`。
+
+        活动区已有同名文件时 `rename` 会静默覆盖它，所以先拒掉——两边名字一样却内容
+        不同，是"同一个 id 写了两次"的信号，静默覆盖会把历史抹掉。
+        """
+        archived_path = self.archived_path(session_id)
+        if not archived_path.exists():
+            return False
+        active_path = self.path(session_id)
+        if active_path.exists():
+            raise FileExistsError(
+                f"活动区已有会话 {session_id}，不能恢复同名的归档会话"
+            )
+        archived_path.rename(active_path)
+        return True
+
+    def _read(self, session_path: Path, session_id: str) -> Session:
+        """逐行读回。坏行记 warning 跳过，不整体失败（截断的最后一行是常态）。
+
+        `session_path` 由调用方给出：`open` 传活动区的、`open_archived` 传归档区的，
+        读回逻辑本身不知道也不关心文件躺在哪个目录。
+        """
         messages: list[Message] = []
         stamps: list[float] = []
         bad = 0
-        for line in iter_lines(path):
+        for line in iter_lines(session_path):
             try:
                 record = cast(dict[str, object], json.loads(line))
                 kind = record.get("type")
@@ -266,7 +353,7 @@ class SessionStore:
                 messages.append(_record_to_message(record["message"]))
             except (ValueError, KeyError, TypeError) as exc:
                 bad += 1
-                log.warning("[session] 跳过 %s 的坏行：%s", path.name, exc)
+                log.warning("[session] 跳过 %s 的坏行：%s", session_path.name, exc)
                 continue
             stamps.append(float(cast(float, record.get("ts") or 0.0)))
 

@@ -15,19 +15,27 @@ from __future__ import annotations
 
 import argparse
 import logging
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 from typing import cast
 
 from dotenv import load_dotenv
 from rich.console import Console
+from rich.markup import escape
 
 from ..assembly.assemble import SYSTEM_PROMPT, _load_project_instructions, _Options
 from ..assembly.memory import format_memory_section, load_memory
 from ..assembly.skills import format_skills_catalog, load_skills
 from ..storage import SessionStore
 from ..tools.sandbox import SandboxMode
-from .render import _print_policy_check, _print_session_stats, _print_sessions, _print_stats
+from .render import (
+    _confirm_delete,
+    _print_policy_check,
+    _print_session_stats,
+    _print_sessions,
+    _print_stats,
+)
 from .repl import _clean_input, _interactive_loop, _resolve_session, _run
 
 
@@ -95,6 +103,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.check_policy is not None:
         _print_policy_check(console, args.check_policy)
         return 0
+    # 会话管理三兄弟（delete / archive / unarchive）也是"干完就退出"：它们动的是
+    # 磁盘上的历史文件，和"接下来开哪个会话"是两码事，所以排在 `_resolve_session` 之前。
+    if args.session_action is not None:
+        action, session_id = args.session_action
+        return _run_session_action(console, store, action, session_id, assume_yes=args.yes)
 
     # 单发模式不打印"会话 xxx"这一行：那次跑完就结束，id 对用户没用；接了历史还是要说一声。
     resolved_session = _resolve_session(
@@ -122,6 +135,74 @@ def main(argv: Sequence[str] | None = None) -> int:
     except KeyboardInterrupt:
         # 只在等输入时才会走到这里（跑任务时的 Ctrl-C 由 _run 内部处理）。
         console.print()
+    return 0
+
+
+def _run_session_action(
+    console: Console,
+    store: SessionStore,
+    action: str,
+    session_id: str,
+    *,
+    assume_yes: bool,
+) -> int:
+    """执行 delete / archive / unarchive 之一，对齐 codex 的会话命令语义。
+
+    codex 的 `archive / delete / unarchive` 是 CLI 子命令（`codex delete <SESSION>`），
+    agentlab 保持自己的参数风格（`--delete <id>`），但语义照搬
+    `session_archive_commands.rs`：
+
+    - archive 只对活动会话生效，unarchive 只对归档生效，delete 两个区都找；
+    - delete 默认交互确认（写 stderr、y/yes 才删），取消是正常出口（"Delete
+      cancelled."），不是错误；
+    - 非交互终端没有确认通道就拒绝执行——安全的默认值是"不删"。
+
+    与 codex 的一处不同：codex 的 `--force` 要求 SESSION 是 UUID（名字有歧义，
+    不敢静默删），agentlab 的 id 是唯一标识、没有名字层，所以 `--yes` 对任何
+    合法 id 都成立。
+
+    退出码跟随入口的口径：失败 2（`_resolve_session` 同款），成功 0。
+    """
+    try:
+        # 先校验 id（白名单，挡住 `../../etc/passwd` 这类拼路径的），再考虑确认：
+        # 非法 id 不该先弹一道确认，然后才说"哦，这 id 不合法"。
+        store.path(session_id)
+        if action == "delete" and not assume_yes:
+            if not sys.stdin.isatty():
+                # 没人能回答时没有"取消"可言——这是错误，不是用户说 n。
+                # 对齐 codex：无 tty 又无 --force 直接报错退出。
+                console.print(
+                    "[red]非交互输入，无法确认删除[/]"
+                    "[dim]（配 --yes 跳过确认，供脚本使用）[/]"
+                )
+                return 2
+            if not _confirm_delete(console, session_id):
+                # 取消是正常出口，对齐 codex 的 "Delete cancelled."。
+                console.print("[dim]已取消删除[/]")
+                return 0
+        if action == "delete":
+            done = store.delete_session(session_id)
+        elif action == "archive":
+            done = store.archive_session(session_id)
+        else:
+            done = store.unarchive_session(session_id)
+    except ValueError as exc:
+        # 异常的 message 已经写了"非法会话 id：…（白名单）"，别套第二层。
+        console.print(f"[red]{exc}[/]")
+        return 2
+    except FileExistsError as exc:
+        console.print(f"[red]{exc}[/]")
+        return 2
+    if not done:
+        scopes = {
+            "delete": "活动区和归档区都没有",
+            "archive": "活动区没有（可能已归档）",
+            "unarchive": "归档区没有",
+        }
+        console.print(f"[red]没有找到会话 {escape(session_id)}[/]（{scopes[action]}）")
+        return 2
+    verbs = {"delete": "已删除", "archive": "已归档", "unarchive": "已恢复"}
+    console.print(f"[green]{verbs[action]}[/] 会话 {escape(session_id)}")
     return 0
 
 
@@ -163,6 +244,29 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         help="离线看一条命令会被怎么判（allow / prompt / forbidden），打印后退出",
     )
     parser.add_argument(
+        "--delete",
+        metavar="ID",
+        default=None,
+        help="永久删除会话（活动区和归档区都找；先确认，--yes 跳过），完成后退出",
+    )
+    parser.add_argument(
+        "--archive",
+        metavar="ID",
+        default=None,
+        help="归档活动会话（移出 -l 主列表，--unarchive 可恢复），完成后退出",
+    )
+    parser.add_argument(
+        "--unarchive",
+        metavar="ID",
+        default=None,
+        help="恢复归档的会话到活动列表，完成后退出",
+    )
+    parser.add_argument(
+        "--yes",
+        action="store_true",
+        help="配合 --delete：跳过确认直接删（供脚本用；非交互终端必须带它）",
+    )
+    parser.add_argument(
         "--session",
         default=None,
         metavar="ID",
@@ -195,6 +299,39 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         # "是记完这一笔再打，还是先打旧的"——两种都能解释，所以不做这个猜测。
         # `--session` 例外：它的意思很明确，就是"只统计这个会话"。
         parser.error("--stats 不能和任务 / --resume / --list-sessions 一起用（可以配 --session）")
+    # 会话管理三兄弟：互斥、不能和"开会话"的路径混用，`--yes` 只配 `--delete`。
+    if sum(
+        value is not None for value in (args.delete, args.archive, args.unarchive)
+    ) > 1:
+        parser.error("--delete / --archive / --unarchive 一次只能用一个")
+    if args.yes and args.delete is None:
+        parser.error("--yes 只能配 --delete（跳过删除确认）")
+    if any((args.delete, args.archive, args.unarchive)) and (
+        args.prompt
+        or args.resume
+        or args.session
+        or args.list_sessions
+        or args.stats
+        or args.check_policy is not None
+    ):
+        # 它们动的是历史文件，和"接下来进哪个会话"是两码事，混在一起没有直观答案。
+        parser.error(
+            "--delete / --archive / --unarchive 是「干完就退出」的操作，"
+            "不能和任务 / --resume / --session / -l / --stats / --check-policy 一起用"
+        )
+    # 把三个互斥参数归一成一个 `(动作, id)` 二元组，main 里一个分支就够。
+    args.session_action = next(
+        (
+            (action, value)
+            for action, value in (
+                ("delete", args.delete),
+                ("archive", args.archive),
+                ("unarchive", args.unarchive),
+            )
+            if value is not None
+        ),
+        None,
+    )
     return args
 
 

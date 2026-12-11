@@ -15,7 +15,7 @@
 
 | 项 | 值 |
 |---|---|
-| 当前阶段 | **M10 已完成（2026-12-09）**：M1–M10 全部落地。M10 = skills（3.29）+ MCP 客户端（3.30 `mcp_client.py`）+ MCP 编排层与 CLI 接线（3.31 `mcp_manager.py`：`.agentlab/mcp.toml` 配置、required/optional、`mcp__` 前缀工具名）；M11（程序化接口）、M12（会话 + 生态）排队。最终形态对标 **Codex CLI 的功能面**（goal-and-design 第 8 节：交互 TUI / exec / 会话管理 / AGENTS.md / skills / sandbox / execpolicy / MCP / 多 agent……），实现走自己的精简路线。已落地：M7 流式 ✅（3.26）、M8 AGENTS.md + command_policy ✅（3.27）、M9 sandbox ✅（3.28）、M10 skills ✅（3.29）。shell 命令现在是「策略判定 → 人工审批 → bwrap 沙箱」三层：`command_policy` 先判（allow 免审 / forbidden 直拒），中间档才问人，放行后套 bwrap 物理隔离 |
+| 当前阶段 | **M11 已完成（2026-12-11），M12 会话管理进行中**：M1–M11 全部落地。M11 = 跨会话记忆（`assembly/memory.py` 读注入 + `tools/builtin/memory.py` 写落盘，`b7246ee`）；原 M11「程序化接口」按 2026-12-10 定调搁置（人用 CLI）。M12 = 会话 + 生态：delete / archive 起步，fork / slash commands 排队，多 agent 搁置（有点重）。最终形态对标 **Codex CLI 的功能面**（goal-and-design 第 8 节），实现走自己的精简路线。shell 命令现在是「策略判定 → 人工审批 → bwrap 沙箱」三层：`command_policy` 先判（allow 免审 / forbidden 直拒），中间档才问人，放行后套 bwrap 物理隔离 |
 | 已完成文件 | `agentlab/` 下 32 个 py（`core/` 6、`llm/` 3、`storage/` 5、`tools/` 7、`tools/builtin/` 4、`cli/` 6）；`agentlab` 命令由 `pyproject.toml` 的 console script 提供 |
 | 可运行能力 | **`agentlab` 命令可用**：不带参数进 REPL（历史落盘 `~/.agentlab/sessions/`，`:q` 后 `--resume` 接得上；`-l/--list-sessions` 列会话），带一句话跑完也落盘。7 个工具挂在 `-C/--root` 指定的根（默认 cwd）：fs 5 个（越界由 `Workspace.resolve()` 拦）+ shell + fetch。**回答逐 token 流式**（3.26）：正文边生成边打（打字机），工具轮和收工轮都流；过程事件边跑边刷（每步一行、每个工具两行），结束打一行账（步数 / in / out / 缓存 / 耗时）。**shell 三层防护**：`command_policy` 判定（内置危险正则 + `~/.agentlab/command_policy.rules` 用户规则，`--check-policy` 可离线自测）→ y/N 人工审批（无回调 fail-closed）→ bwrap 沙箱（三档，默认 workspace-write：工作区可写、其余只读、断网）。**system prompt 三层拼装**：通用规则（写死）+ 项目指令（`<root>/AGENTS.md` + `AGENTS.override.md`）+ 技能目录（`<root>/.agentlab/skills/*/SKILL.md` 的 name+description）。错误在 `_run` 里消化成人话（`StepLimitError` / `AuthError` / 其他 `LLMError` 各一条），REPL 不退出；Ctrl-C 干净中断。库内能力：工具并行执行、结果回填保序、读错路径自己改 `list_files`、会话按 id 续聊、`context.py` 按预算压历史、大输出落盘可读回 |
 | 测试 | 无 pytest 用例（3.21 定调：使用者用 CLI 手测，回归靠真实任务）；验证方式：纯逻辑文件用 `/tmp` 脚本贴真实输出，端到端用 `agentlab "..."` 真跑一条任务并贴输出 |
@@ -23,7 +23,7 @@
 | 运行环境 | WSL2 Ubuntu 24.04 · Python 3.14.4 · uv 0.13.9 · venv；**bubblewrap 0.11.1**（bwrap，M9 沙箱依赖，默认档位需要） |
 | 依赖状态 | 已安装（httpx / rich / jsonschema / python-dotenv / ruff / mypy / types-jsonschema；`fastapi` / `uvicorn` 已从 `pyproject.toml` 移除，venv 里尚存但不再被 import；`pytest` 仍在 dev extras 里，仓库暂无测试文件） |
 
-一句话：**`agentlab` 现在能在终端里真干活了——`agentlab "把 README 前 3 行概括一下"` 它会自己调 `read_file`、回填结果、逐字打出回答，下一句话还接得上上一句。它也能跑命令：命令先过策略（allow / prompt / forbidden），该问的当场把完整命令摆到面前，放行后套 bwrap 沙箱（工作区外只读、断网）物理隔离；也能读网页和接口（fetch，只发 GET、不带凭据）；工作区 `.agentlab/mcp.toml` 里配的外部 MCP 服务（stdio / HTTP）会在每次 run 开始时自动连上、工具以 `mcp__` 前缀名进模型工具箱。项目里的 `AGENTS.md` 和 `.agentlab/skills/` 会自动进它的 system prompt。下一步：M11 程序化接口。**
+一句话：**`agentlab` 现在能在终端里真干活了——`agentlab "把 README 前 3 行概括一下"` 它会自己调 `read_file`、回填结果、逐字打出回答，下一句话还接得上上一句。它也能跑命令：命令先过策略（allow / prompt / forbidden），该问的当场把完整命令摆到面前，放行后套 bwrap 沙箱（工作区外只读、断网）物理隔离；也能读网页和接口（fetch，只发 GET、不带凭据）；工作区 `.agentlab/mcp.toml` 里配的外部 MCP 服务（stdio / HTTP）会在每次 run 开始时自动连上、工具以 `mcp__` 前缀名进模型工具箱。项目里的 `AGENTS.md` 和 `.agentlab/skills/` 会自动进它的 system prompt。下一步：M12 会话管理（delete / archive）。**
 
 ---
 
@@ -1389,20 +1389,18 @@ shell.py 执行前先查策略：`forbidden` 直接拒（带原因）、`allow` 
 | M8 | 上下文与审批（对齐 codex） | ✅ 2026-12-03/04：AGENTS.md 项目指令 + command_policy（allow/prompt/forbidden + 自检 + `--check-policy`）（3.27） |
 | M9 | sandbox（OS 级隔离） | ✅ 2026-12-07：bwrap 三档（read-only / workspace-write / danger-full-access）（3.28）；已知缺陷记 8.5，M10–M12 后统一迭代 |
 | M10 | 可扩展：skills + MCP | ✅ 2026-12-09：skills 3.29、客户端 3.30（mcp_client.py）、编排层 + CLI 接线 3.31（mcp_manager.py：required/optional、mcp__ 前缀、`.agentlab/mcp.toml`） |
-| M11 | 程序化接口 | ⬜ `exec --json` / JSONL / SDK，对标 codex 的 exec + sdk/ |
-| M12 | 会话 + 生态 | ⬜ fork / archive / slash commands 扩充 / 多 agent / 插件 |
+| M11 | 跨会话记忆 | ✅ 2026-12-11：读注入（`assembly/memory.py`）+ `save_memory` 写落盘（`tools/builtin/memory.py`，`b7246ee`）。原「程序化接口」（exec --json / SDK）按 12-10 定调搁置 |
+| M12 | 会话 + 生态 | 🔨 delete / archive / unarchive（对齐 codex session_archive_commands）；fork / slash commands 扩充排队；多 agent 搁置 |
 
 ---
 
-## 5. 下一步：M10 收尾（MCP）→ M11 程序化接口
+## 5. 下一步：M12 会话管理（delete / archive 起步）
 
-已完成：M1–M9 + M10 skills。`agentlab` 现在能读写工作区、跑命令（策略 → 审批 → 沙箱三层）、读网页、逐字流式回答，还会自动读项目的 `AGENTS.md` 与 `.agentlab/skills/` 技能目录。
+已完成：M1–M10 + M11 跨会话记忆（2026-12-11）。「程序化接口」（原 M11：`exec --json` / JSONL / SDK）按使用者 12-10 定调搁置——保持「人用 CLI」定位；多 agent 同样搁置（讲解后判断「有点重」）。
 
-1. **M10 已收官（2026-12-09）**：skills（3.29）+ MCP 全链路（3.30 客户端 / 3.31 编排层 + CLI 接线，假 server 离线验证 7 组全过）。真实 server 的端到端验证留给使用者配一个真 MCP server 手测。
-2. **M11 程序化接口**：`exec --json` / JSONL / SDK，对标 codex 的 exec + sdk/，让 agent 可被脚本 / 库调用。
-3. **M12 会话 + 生态**：fork / archive / delete / queue、slash commands 扩充（目前只有 `:q` / `:reset` / `:sessions` / `:help`）、多 agent（spawn_agent + message board）、plugins / hooks / config 体系。
-4. **8.5 已知缺陷统一迭代**（等 M10–M12 推完后）：shell 沙箱断网无 opt-in 通道、fetch 无 network policy、沙箱未做 seccomp/landlock、沙箱不挡「读」敏感路径。
-5. **shell 待补**（遗留）：后台任务（`&` 与 `wait`）、危险模式清单随实际使用再补。
+1. **M12 会话管理（进行中）**：delete / archive / unarchive（对齐 codex `session_archive_commands.rs`：archive 只找活动会话、delete 找活动+归档、unarchive 只找归档、delete 默认交互确认）；fork / slash commands 扩充排队。
+2. **8.5 已知缺陷统一迭代**：deny_read_paths + fetch network policy 先行（两个轻量高价值）；联网 opt-in、seccomp/landlock 偏重，继续压后。
+3. **shell 待补**（遗留）：后台任务（`&` 与 `wait`）、危险模式清单随实际使用再补。
 
 工具侧遗留口子（现在已经真会执行，风险从"潜在"变"现实"）：
 
@@ -1503,6 +1501,8 @@ M2 进展：`tools/base.py` ✅（3.6）→ `registry.py` ✅（3.11）→ `buil
 | 2026-12-09 | **M10 收官：MCP 编排层 + CLI 接线**（新增 `tools/mcp_manager.py` 392 行，未提交）：`McpServerConfig` + `load_mcp_servers`（读 `.agentlab/mcp.toml` 的 `[mcp_servers]` 段，坏条目警告跳过）+ `McpTool`（工具名合成 `mcp__<server>__<tool>`、inputSchema 补缺 `properties`、结果转文本）+ `McpManager`（required 失败中止 / optional 跳过，close 幂等）。接线：`assemble._ask` 在注册内置工具后 `start(registry)`、finally 里 `close`；`repl.py` 给 `McpStartupError` 加专属分支（required 起不来是配置问题，不落"实现问题"兜底）；SYSTEM_PROMPT 加 MCP 说明。连接每次 run 重建（跟随 `asyncio.run` 架构）。修了一个自己写的 bug：args 缺省（HTTP 不配 args）被误判成"类型错误"。顺手清掉 agentlab 全域既有 lint 问题（6 文件 import 排序 + 5 处长行）。验证：/tmp 假 server + tmp 工作区 7 组全过（config 解析 / 全链路挂载与调用 / name 消毒 / schema 补缺 / isError 转换 / optional 跳过 / required 中止 / HTTP 挂载 / 装配冒烟无泄漏）；ruff + mypy 全绿。M10 收官，下一步 M11 程序化接口 |
 | 2026-12-10 | **存储坐标两化 + 两级合并（未提交）**：手测暴露「启动目录」坐标（`.env` 跟 cwd 走，cd 换目录静默丢 key），定案见 goal-and-design 4.15。改动：① `.env` 回退链 `_load_env_files`（`<root>/.env` 优先 + `~/.agentlab/.env` 兜底，load_dotenv 不覆盖已有变量所以先读先赢）；② `AGENTS.md` 三级合并（`~/.agentlab/AGENTS.md` → `<root>/AGENTS.md` → `<root>/AGENTS.override.md`，顺序即优先级）；③ skills 两级（`load_skills` 扫 home + root 同名项目覆盖；**全局级注入正文**——home 在 read_file 沙箱外读不到，所以全局技能注入式、项目级按需读，`_strip_frontmatter` 去元数据）；④ mcp.toml 两级（`load_mcp_servers` 扫 home + root 同名 server 项目覆盖，抽 `_load_from_file`）；⑤ output_archive 加 7 天清理（`_prune_expired`，构造实例时清，mtime 过滤天然不误删）。修了自己引入的两个笔误（keyword-only 调用漏参数、home 路径多拼一层 `.agentlab`）。验证：/tmp/test_two_level.py 5 组全过；旧回归（manager 5 + asm 2 + 四套 9/8/2/5）全过（旧脚本加 HOME 隔离以适配两级读取）；ruff + mypy 全绿 |
 | 2026-12-10 | **MCP 装配分层修正（未提交）**：`McpManager.start` 不再直接操作 `ToolRegistry`——tools/ 层的编排不该依赖 CLI 层的注册表。改成 `load_tools() -> tuple[McpTool, ...]` 只做「连 + 转」（连接 server、适配成 McpTool，命名对齐"加载工具"的调用方视角），注册循环（含撞名/schema 非法的警告跳过）移到 `assemble._ask`；`mcp_manager.py` 删掉 `ToolRegistry` import 和 `loaded_tools` 计数。日志措辞「已挂载」改「已适配」。验证：manager 回归 5 组 + asm 2 组 + 两级冒烟全过（回归脚本同步改新签名）；ruff + mypy 全绿 |
+| 2026-12-11 | **M11 跨会话记忆（`b7246ee`）**：读路径 `assembly/memory.py`（启动读 `~/.agentlab/memories/MEMORY.md`，拼成 system prompt 第四段：通用规则 → AGENTS.md → skills → memory，空记忆也注入机制说明）；写路径 `tools/builtin/memory.py`（`save_memory` 覆盖式工具：空内容 fail、>8000 字符 fail、mkidr + write_text 落盘）；装配层从 cli/ 分出（`assembly/`），`assemble._ask` 注册 `SaveMemory`。见 working-agreement 11 节落地范式。M11 收官，原「程序化接口」搁置 |
+| 2026-12-11 | **M12 会话管理：delete / archive / unarchive（本提交）**：对齐 codex `session_archive_commands.rs` 语义——archive 只找活动区、unarchive 只找归档区、delete 两区都找；归档用 `archived/` 子目录移动（`ids()` 的 glob 不递归，归档会话自动从 `--resume` / `-l` 主列表消失）；delete 默认交互确认（写 stderr、y/yes 才删、取消是正常出口），非交互终端又无 `--yes` 是**错误**（codex：无 tty 无 --force 即报错）；CLI 新增 `--delete/--archive/--unarchive <ID>` + `--yes`，与 codex 的差异（codex `--force` 要求 UUID，agentlab id 无名字层故 `--yes` 对任何合法 id 成立）记在 `_run_session_action` docstring；`-l` 增归档段（`--unarchive <id>` 恢复指引），REPL `:sessions` 同源生效；里程碑表/8.4 同步（M11=memory ✅、程序化接口搁置）。验证：/tmp/test_session_actions.sh 16 场景全过（三态流转 / 重复归档 / 不存在 id / 路径穿越 id / 非交互拒绝 / 取消与确认的真实退出码 / 归档区删除 / 参数冲突三连 / latest() 跳过归档区）；ruff + mypy 全绿 |
 
 ### 2026-11-18 的两条调整
 
@@ -1565,6 +1565,8 @@ agentlab --max-steps 20 -v "重构 fs.py"      # 放宽步数 + 打开 [loop]/[t
 agentlab --sandbox read-only "跑测试"        # shell 沙箱档位（默认 workspace-write）
 agentlab --check-policy "git push"          # 离线看这条命令会被怎么判（allow/prompt/forbidden）
 agentlab -l                                 # 列会话就退出；--stats 看运行用量汇总
+agentlab --archive 20261210-030303          # 归档会话（移出 -l 主列表，--unarchive 恢复）
+agentlab --delete 20261210-030303           # 永久删除（先 y/N 确认；--yes 跳过，供脚本）
 ```
 
 交互里 `:help` 看命令、`:reset` 换新会话、`:q` 退出（打印"已落盘"）、Ctrl-C 只中断当前任务。

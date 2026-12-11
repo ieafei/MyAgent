@@ -175,16 +175,30 @@ def _print_policy_check(console: Console, command: str) -> None:
     console.print(f"[dim]规则文件：{DEFAULT_POLICY_PATH}[/]")
 
 
-def _print_sessions(console: Console, store: SessionStore, current: str | None = None) -> None:
-    """列出磁盘上的会话：最近更新的在前；`current` 给了就用 `*` 标出它。
+def _confirm_delete(console: Console, session_id: str) -> bool:
+    """`--delete` 的确认：对齐 codex 的 `codex delete` 交互。
 
-    条数用 `store.open()` 读回再数，而不是数文件行数：读回时会按 `max_messages`
-    裁剪，所以显示的是"下次 `--resume` 真能接上多少条"，那才是用户关心的数字。
-    一次遍历读全文在本地单用户的量级上无所谓；真要快，得让 store 缓存元信息，
-    那是另一件事。
+    提示写 stderr（结果消息走 stdout，管道里不会混进提示），问 `Continue? [y/N]`，
+    只有 y / yes 才删。调用方保证终端是交互的——非交互输入没有确认通道，
+    `_run_session_action` 在调它之前就拒掉了（对齐 codex：无 tty 又无 --force 是
+    错误，不是取消）。
+    """
+    prompt_console = Console(stderr=True, highlight=False)
+    prompt_console.print(f"[bold]永久删除会话 {escape(session_id)}？[/]（不可恢复）")
+    answer = console.input("继续吗？[y/N] ", markup=False)
+    return answer.strip().lower() in {"y", "yes"}
+
+
+def _print_sessions(console: Console, store: SessionStore, current: str | None = None) -> None:
+    """列出磁盘上的会话：活动区最近更新的在前，归档区另起一段；`current` 用 `*` 标出。
+
+    条数用 `store.open()` / `store.open_archived()` 读回再数，而不是数文件行数：
+    读回时会按 `max_messages` 裁剪，所以显示的是"下次 `--resume` 真能接上多少条"，
+    那才是用户关心的数字。归档段只在该区非空时出现，给 `--unarchive <id>` 提供 id。
     """
     ids = store.ids()
-    if not ids:
+    archived_ids = store.archived_ids()
+    if not ids and not archived_ids:
         console.print(f"[dim]还没有会话（目录 {store.directory}）[/]")
         return
     console.print(f"[dim]{len(ids)} 个会话（最近更新的在前）· {store.directory}[/]")
@@ -195,3 +209,14 @@ def _print_sessions(console: Console, store: SessionStore, current: str | None =
         console.print(
             f"{mark}[bold]{escape(session_id)}[/] [dim]{len(session.messages)} 条 · {when}[/]"
         )
+    if archived_ids:
+        archived_dir = store.directory / "archived"
+        console.print(
+            f"[dim]{len(archived_ids)} 个已归档 · 用 --unarchive <id> 恢复 · {archived_dir}[/]"
+        )
+        for session_id in archived_ids:
+            session = store.open_archived(session_id)
+            when = time.strftime("%m-%d %H:%M", time.localtime(session.updated_at))
+            console.print(
+                f"  [dim]{escape(session_id)} · {len(session.messages)} 条 · {when}[/]"
+            )
