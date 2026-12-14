@@ -39,6 +39,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -340,6 +341,26 @@ class SessionStore:
             )
         archived_path.rename(active_path)
         return True
+
+    def fork_session(self, source_session_id: str, new_session_id: str) -> Session | None:
+        """把 `source_session_id` 的历史复制成 `new_session_id` 的新会话；源不在活动区返回 None。
+
+        对齐 codex 的 `codex fork <SESSION_ID>`：fork 源只有**活动**会话（归档的先
+        `--unarchive`），fork 出的是个全新 id、历史完整复制的会话，之后两边各自追加
+        互不影响。与 codex 的刻意差异：codex 的 fork 支持按 turn 裁剪（`last_turn_id` /
+        `before_turn_id`），agentlab 不做——文件模型没有 turn 边界，要裁剪不如 fork
+        完让 `trim()` 处理。
+
+        为什么用 `shutil.copyfile` 而不是读回再写：fork 是文件级复制，不解析、不裁剪、
+        不重写——坏行、未知 `type`、原始时间戳原样保留（读回时照旧跳过），复制出的
+        历史和原会话逐字节相同。`copyfile` 不带 mtime，新文件的时间就是现在，
+        `ids()` 里 fork 出来的会话自然排最前。
+        """
+        source_path = self.path(source_session_id)
+        if not source_path.exists():
+            return None
+        shutil.copyfile(source_path, self.path(new_session_id))
+        return self.open(new_session_id)
 
     def _read(self, session_path: Path, session_id: str) -> Session:
         """逐行读回。坏行记 warning 跳过，不整体失败（截断的最后一行是常态）。

@@ -1390,7 +1390,7 @@ shell.py 执行前先查策略：`forbidden` 直接拒（带原因）、`allow` 
 | M9 | sandbox（OS 级隔离） | ✅ 2026-12-07：bwrap 三档（read-only / workspace-write / danger-full-access）（3.28）；已知缺陷记 8.5，M10–M12 后统一迭代 |
 | M10 | 可扩展：skills + MCP | ✅ 2026-12-09：skills 3.29、客户端 3.30（mcp_client.py）、编排层 + CLI 接线 3.31（mcp_manager.py：required/optional、mcp__ 前缀、`.agentlab/mcp.toml`） |
 | M11 | 跨会话记忆 | ✅ 2026-12-11：读注入（`assembly/memory.py`）+ `save_memory` 写落盘（`tools/builtin/memory.py`，`b7246ee`）。原「程序化接口」（exec --json / SDK）按 12-10 定调搁置 |
-| M12 | 会话 + 生态 | 🔨 delete / archive / unarchive（对齐 codex session_archive_commands）；fork / slash commands 扩充排队；多 agent 搁置 |
+| M12 | 会话 + 生态 | 🔨 delete / archive / unarchive / fork / `-l` 标题 / `--resume <ID>` 已落地（对齐 codex）；slash commands 扩充排队；多 agent 搁置 |
 
 ---
 
@@ -1505,6 +1505,7 @@ M2 进展：`tools/base.py` ✅（3.6）→ `registry.py` ✅（3.11）→ `buil
 | 2026-12-11 | **M12 会话管理：delete / archive / unarchive（本提交）**：对齐 codex `session_archive_commands.rs` 语义——archive 只找活动区、unarchive 只找归档区、delete 两区都找；归档用 `archived/` 子目录移动（`ids()` 的 glob 不递归，归档会话自动从 `--resume` / `-l` 主列表消失）；delete 默认交互确认（写 stderr、y/yes 才删、取消是正常出口），非交互终端又无 `--yes` 是**错误**（codex：无 tty 无 --force 即报错）；CLI 新增 `--delete/--archive/--unarchive <ID>` + `--yes`，与 codex 的差异（codex `--force` 要求 UUID，agentlab id 无名字层故 `--yes` 对任何合法 id 成立）记在 `_run_session_action` docstring；`-l` 增归档段（`--unarchive <id>` 恢复指引），REPL `:sessions` 同源生效；里程碑表/8.4 同步（M11=memory ✅、程序化接口搁置）。验证：/tmp/test_session_actions.sh 16 场景全过（三态流转 / 重复归档 / 不存在 id / 路径穿越 id / 非交互拒绝 / 取消与确认的真实退出码 / 归档区删除 / 参数冲突三连 / latest() 跳过归档区）；ruff + mypy 全绿 |
 | 2026-12-14 | **`-l` 会话列表加标题（本提交）**：对齐 codex `display_label` 语义（有名字用名字、没名字用第一条消息 preview）——agentlab 会话没有名字层，标题取文件里**第一条有文本的 user 消息**：`Session` 加 `preview` 字段，`_read` 读回时顺手收集（必须在 `trim()` 之前收——裁剪从头删消息会把它删掉；不单独落盘，消息本身就在文件里，存两份必然漂移）；`_print_sessions` 活动/归档两段行内用 `flatten_and_clip(preview, 24)` 压平并截断（中文一字两列，30 会把条数挤折行）。验证：真实 `agentlab -l` 10 个会话全部带标题；/tmp 隔离环境归档段同样生效；ruff + mypy 全绿 |
 | 2026-12-14 | **修 `--resume <ID>` 被静默吞成任务（用户实测踩到，本提交）**：`--resume` 原是 store_true，`agentlab --resume <id>` 的 id 落到位置参数 prompt 被当成新消息发给模型（花一次 API 钱把会话 id 当问题答了）。改 `nargs="?"`（const=True）：不带值接最近、带 ID 恢复指定**已存在**会话（对齐 codex `codex resume <SESSION_ID>`）；被吞的值必须过 id 白名单且会话存在，否则报错 exit 2 并给出路（-l 查看 / --session 新建）——3.22 拆参决策反转，理由：当年怕「任务被吞成 id」，但拆开后「id 被吞成任务」更隐蔽更贵；误伤面核对过（任务字符串须长成时间戳且有同名会话，现实不存在）。顺带支持 `--resume <ID> "任务"` 接指定会话单发。验证：恢复指定会话（:q 管道不调 API）/ 不存在 id 报错 / 非法 id 报错 / 不带值接最近回归 / 互斥回归，全部贴真实输出；ruff + mypy 全绿 |
+| 2026-12-14 | **fork：复制会话开新枝（本提交）**：对齐 codex `codex fork <SESSION_ID>`（新 id、历史完整复制、之后两边各自追加互不影响；源只认**活动**会话，归档的先 `--unarchive`）。存储层 `SessionStore.fork_session(source, new)` 用 `shutil.copyfile` 字节级复制——不解析不裁剪，坏行/未知 type/原始 ts 原样保留，逐字节相同；`copyfile` 不带 mtime，fork 出的会话在 `-l` 自然排最前。CLI `--fork [ID]` 与 `--resume` 同构（不带值 fork 最近，对应 codex `--last`；agentlab 无 picker，"选一个"由 `-l` + 带 ID 承担），fork 后直接进新会话继续；`--fork` 与 `--resume/--session`、`-l`、`--stats`、会话管理三兄弟互斥。与 codex 的刻意差异记在 docstring：codex 支持按 turn 裁剪 fork（`last_turn_id`/`before_turn_id`），agentlab 文件模型没有 turn 边界，不做。验证：/tmp/test_fork.sh 6 组全过（fork 指定 / 新文件逐字节相同 / -l 排最前且标题随源 / 不带值 fork 最近 / 不存在 id、归档 id、互斥三错误路径 / 追加后两边独立：fork 会话 17 条、源 5 条不变）；ruff + mypy 全绿 |
 
 ### 2026-11-18 的两条调整
 
@@ -1570,6 +1571,7 @@ agentlab --check-policy "git push"          # 离线看这条命令会被怎么�
 agentlab -l                                 # 列会话就退出；--stats 看运行用量汇总
 agentlab --archive 20261210-030303          # 归档会话（移出 -l 主列表，--unarchive 恢复）
 agentlab --delete 20261210-030303           # 永久删除（先 y/N 确认；--yes 跳过，供脚本）
+agentlab --fork 20261210-030303             # 复制该会话开新枝继续聊（不带值 fork 最近）
 ```
 
 交互里 `:help` 看命令、`:reset` 换新会话、`:q` 退出（打印"已落盘"）、Ctrl-C 只中断当前任务。

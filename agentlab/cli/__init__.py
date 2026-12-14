@@ -114,6 +114,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         console,
         store,
         resume=args.resume,
+        fork=args.fork,
         session_id=args.session,
         announce_new=not args.prompt,
     )
@@ -232,6 +233,14 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         help="不带值接着最近一个会话聊；带 ID 恢复指定会话（-l 查看 id；必须已存在）",
     )
     parser.add_argument(
+        "--fork",
+        nargs="?",
+        const=True,
+        default=None,
+        metavar="ID",
+        help="复制一个会话的历史开新枝继续聊（-l 查看 id；不带值 fork 最近一个）",
+    )
+    parser.add_argument(
         "-l",
         "--list-sessions",
         action="store_true",
@@ -297,14 +306,21 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         # 一个说"接最近的"、一个说"用这个 id"，同时给就是没说清要哪个。
         # 用 parser.error 而不是自己 print：argparse 会顺带打一行用法，退出码也统一是 2。
         parser.error("--resume 与 --session 不能同时使用")
-    if args.list_sessions and (args.prompt or args.resume or args.session):
+    if args.fork and (args.resume or args.session):
+        # fork 自己就是"挑一个会话复制"，再给 resume/session 等于说了两个来源。
+        parser.error("--fork 自己复制一个会话，不能和 --resume / --session 一起用")
+    if args.list_sessions and (args.prompt or args.resume or args.session or args.fork):
         # 两件事：列会话、干活。同时给时"列完还干不干"没有直观答案，直接拒掉。
-        parser.error("--list-sessions 只负责列会话，不能和任务 / --resume / --session 一起用")
-    if args.stats and (args.prompt or args.resume or args.list_sessions):
+        parser.error(
+            "--list-sessions 只负责列会话，不能和任务 / --resume / --session / --fork 一起用"
+        )
+    if args.stats and (args.prompt or args.resume or args.list_sessions or args.fork):
         # `--stats` 是"看一眼用量"，看完没有下文。允许带任务的话，用户就得猜
         # "是记完这一笔再打，还是先打旧的"——两种都能解释，所以不做这个猜测。
         # `--session` 例外：它的意思很明确，就是"只统计这个会话"。
-        parser.error("--stats 不能和任务 / --resume / --list-sessions 一起用（可以配 --session）")
+        parser.error(
+            "--stats 不能和任务 / --resume / --list-sessions / --fork 一起用（可以配 --session）"
+        )
     # 会话管理三兄弟：互斥、不能和"开会话"的路径混用，`--yes` 只配 `--delete`。
     if sum(
         value is not None for value in (args.delete, args.archive, args.unarchive)
@@ -315,6 +331,7 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     if any((args.delete, args.archive, args.unarchive)) and (
         args.prompt
         or args.resume
+        or args.fork
         or args.session
         or args.list_sessions
         or args.stats
@@ -323,7 +340,7 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         # 它们动的是历史文件，和"接下来进哪个会话"是两码事，混在一起没有直观答案。
         parser.error(
             "--delete / --archive / --unarchive 是「干完就退出」的操作，"
-            "不能和任务 / --resume / --session / -l / --stats / --check-policy 一起用"
+            "不能和任务 / --resume / --fork / --session / -l / --stats / --check-policy 一起用"
         )
     # 把三个互斥参数归一成一个 `(动作, id)` 二元组，main 里一个分支就够。
     args.session_action = next(
