@@ -90,6 +90,12 @@ class Session:
     messages: list[Message] = field(default_factory=list)
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
+    preview: str = ""
+    """文件里第一条有文本的 user 消息，压平成一行；`-l` 列表的标题。
+
+    读回时顺手从文件头收集（`_read`），不单独落盘——消息本身就在文件里，存两份
+    必然漂移。新开的会话没有它（空串）；`trim()` 裁历史不影响（收集发生在裁剪前）。
+    """
 
     def append(self, *messages: Message) -> None:
         """追加一轮任务的**原始**消息。
@@ -344,17 +350,27 @@ class SessionStore:
         messages: list[Message] = []
         stamps: list[float] = []
         bad = 0
+        first_user_text = ""
         for line in iter_lines(session_path):
             try:
                 record = cast(dict[str, object], json.loads(line))
                 kind = record.get("type")
                 if kind != "message":
                     raise ValueError(f"未知记录类型 {kind!r}")
-                messages.append(_record_to_message(record["message"]))
+                message = _record_to_message(record["message"])
             except (ValueError, KeyError, TypeError) as exc:
                 bad += 1
                 log.warning("[session] 跳过 %s 的坏行：%s", session_path.name, exc)
                 continue
+            if not first_user_text and message.role == "user":
+                texts = [
+                    block.text
+                    for block in message.content
+                    if isinstance(block, TextBlock)
+                ]
+                if texts:
+                    first_user_text = " ".join(texts)
+            messages.append(message)
             stamps.append(float(cast(float, record.get("ts") or 0.0)))
 
         session = Session(
@@ -362,6 +378,7 @@ class SessionStore:
             messages=messages,
             created_at=min(stamps) if stamps else time.time(),
             updated_at=max(stamps) if stamps else time.time(),
+            preview=first_user_text,
         )
         dropped = session.trim(self._max_messages)
         if bad or dropped:

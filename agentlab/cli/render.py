@@ -194,7 +194,11 @@ def _print_sessions(console: Console, store: SessionStore, current: str | None =
 
     条数用 `store.open()` / `store.open_archived()` 读回再数，而不是数文件行数：
     读回时会按 `max_messages` 裁剪，所以显示的是"下次 `--resume` 真能接上多少条"，
-    那才是用户关心的数字。归档段只在该区非空时出现，给 `--unarchive <id>` 提供 id。
+    那才是用户关心的数字。每行的标题取 `session.preview`（文件里第一条有文本的
+    user 消息），`flatten_and_clip` 压平换行并截到 24 字符（中文一字两列，30 会把
+    条数挤到终端折行）——id 只说明"什么时候
+    开的"，标题才说明"聊了什么"。归档段只在该区非空时出现，给 `--unarchive <id>`
+    提供 id。
     """
     ids = store.ids()
     archived_ids = store.archived_ids()
@@ -206,8 +210,11 @@ def _print_sessions(console: Console, store: SessionStore, current: str | None =
         session = store.open(session_id)
         mark = "[bold cyan]*[/] " if session_id == current else "  "
         when = time.strftime("%m-%d %H:%M", time.localtime(session.updated_at))
+        preview_text = flatten_and_clip(session.preview, 24)
+        title = f" {escape(preview_text)}" if preview_text else ""
         console.print(
-            f"{mark}[bold]{escape(session_id)}[/] [dim]{len(session.messages)} 条 · {when}[/]"
+            f"{mark}[bold]{escape(session_id)}[/]{title} "
+            f"[dim]{len(session.messages)} 条 · {when}[/]"
         )
     if archived_ids:
         archived_dir = store.directory / "archived"
@@ -217,6 +224,9 @@ def _print_sessions(console: Console, store: SessionStore, current: str | None =
         for session_id in archived_ids:
             session = store.open_archived(session_id)
             when = time.strftime("%m-%d %H:%M", time.localtime(session.updated_at))
+            preview_text = flatten_and_clip(session.preview, 24)
+            title = f" {escape(preview_text)}" if preview_text else ""
             console.print(
-                f"  [dim]{escape(session_id)} · {len(session.messages)} 条 · {when}[/]"
+                f"  [dim]{escape(session_id)}[/]{title}"
+                f"[dim] · {len(session.messages)} 条 · {when}[/]"
             )

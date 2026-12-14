@@ -1503,6 +1503,8 @@ M2 进展：`tools/base.py` ✅（3.6）→ `registry.py` ✅（3.11）→ `buil
 | 2026-12-10 | **MCP 装配分层修正（未提交）**：`McpManager.start` 不再直接操作 `ToolRegistry`——tools/ 层的编排不该依赖 CLI 层的注册表。改成 `load_tools() -> tuple[McpTool, ...]` 只做「连 + 转」（连接 server、适配成 McpTool，命名对齐"加载工具"的调用方视角），注册循环（含撞名/schema 非法的警告跳过）移到 `assemble._ask`；`mcp_manager.py` 删掉 `ToolRegistry` import 和 `loaded_tools` 计数。日志措辞「已挂载」改「已适配」。验证：manager 回归 5 组 + asm 2 组 + 两级冒烟全过（回归脚本同步改新签名）；ruff + mypy 全绿 |
 | 2026-12-11 | **M11 跨会话记忆（`b7246ee`）**：读路径 `assembly/memory.py`（启动读 `~/.agentlab/memories/MEMORY.md`，拼成 system prompt 第四段：通用规则 → AGENTS.md → skills → memory，空记忆也注入机制说明）；写路径 `tools/builtin/memory.py`（`save_memory` 覆盖式工具：空内容 fail、>8000 字符 fail、mkidr + write_text 落盘）；装配层从 cli/ 分出（`assembly/`），`assemble._ask` 注册 `SaveMemory`。见 working-agreement 11 节落地范式。M11 收官，原「程序化接口」搁置 |
 | 2026-12-11 | **M12 会话管理：delete / archive / unarchive（本提交）**：对齐 codex `session_archive_commands.rs` 语义——archive 只找活动区、unarchive 只找归档区、delete 两区都找；归档用 `archived/` 子目录移动（`ids()` 的 glob 不递归，归档会话自动从 `--resume` / `-l` 主列表消失）；delete 默认交互确认（写 stderr、y/yes 才删、取消是正常出口），非交互终端又无 `--yes` 是**错误**（codex：无 tty 无 --force 即报错）；CLI 新增 `--delete/--archive/--unarchive <ID>` + `--yes`，与 codex 的差异（codex `--force` 要求 UUID，agentlab id 无名字层故 `--yes` 对任何合法 id 成立）记在 `_run_session_action` docstring；`-l` 增归档段（`--unarchive <id>` 恢复指引），REPL `:sessions` 同源生效；里程碑表/8.4 同步（M11=memory ✅、程序化接口搁置）。验证：/tmp/test_session_actions.sh 16 场景全过（三态流转 / 重复归档 / 不存在 id / 路径穿越 id / 非交互拒绝 / 取消与确认的真实退出码 / 归档区删除 / 参数冲突三连 / latest() 跳过归档区）；ruff + mypy 全绿 |
+| 2026-12-14 | **`-l` 会话列表加标题（本提交）**：对齐 codex `display_label` 语义（有名字用名字、没名字用第一条消息 preview）——agentlab 会话没有名字层，标题取文件里**第一条有文本的 user 消息**：`Session` 加 `preview` 字段，`_read` 读回时顺手收集（必须在 `trim()` 之前收——裁剪从头删消息会把它删掉；不单独落盘，消息本身就在文件里，存两份必然漂移）；`_print_sessions` 活动/归档两段行内用 `flatten_and_clip(preview, 24)` 压平并截断（中文一字两列，30 会把条数挤折行）。验证：真实 `agentlab -l` 10 个会话全部带标题；/tmp 隔离环境归档段同样生效；ruff + mypy 全绿 |
+| 2026-12-14 | **修 `--resume <ID>` 被静默吞成任务（用户实测踩到，本提交）**：`--resume` 原是 store_true，`agentlab --resume <id>` 的 id 落到位置参数 prompt 被当成新消息发给模型（花一次 API 钱把会话 id 当问题答了）。改 `nargs="?"`（const=True）：不带值接最近、带 ID 恢复指定**已存在**会话（对齐 codex `codex resume <SESSION_ID>`）；被吞的值必须过 id 白名单且会话存在，否则报错 exit 2 并给出路（-l 查看 / --session 新建）——3.22 拆参决策反转，理由：当年怕「任务被吞成 id」，但拆开后「id 被吞成任务」更隐蔽更贵；误伤面核对过（任务字符串须长成时间戳且有同名会话，现实不存在）。顺带支持 `--resume <ID> "任务"` 接指定会话单发。验证：恢复指定会话（:q 管道不调 API）/ 不存在 id 报错 / 非法 id 报错 / 不带值接最近回归 / 互斥回归，全部贴真实输出；ruff + mypy 全绿 |
 
 ### 2026-11-18 的两条调整
 
@@ -1561,6 +1563,7 @@ agentlab                                   # 交互模式：会话落盘到 ~/.a
 agentlab "把 README 前 3 行概括一下"         # 一次性模式：跑完也落盘
 agentlab -C ~/Downloads "整理这个月的发票"    # 换工作区根；不改你的 cwd
 agentlab --resume                           # 接着最近一个会话聊
+agentlab --resume 20261210-030303           # 恢复指定会话（对齐 codex resume；必须已存在）
 agentlab --max-steps 20 -v "重构 fs.py"      # 放宽步数 + 打开 [loop]/[think] 日志
 agentlab --sandbox read-only "跑测试"        # shell 沙箱档位（默认 workspace-write）
 agentlab --check-policy "git push"          # 离线看这条命令会被怎么判（allow/prompt/forbidden）

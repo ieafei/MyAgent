@@ -224,13 +224,18 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     )
     parser.add_argument("prompt", nargs="?", help="一条任务；不给就进交互模式")
     parser.add_argument(
-        "--resume", action="store_true", help="接着最近一个会话聊（--list-sessions 查看历史会话）"
+        "--resume",
+        nargs="?",
+        const=True,
+        default=None,
+        metavar="ID",
+        help="不带值接着最近一个会话聊；带 ID 恢复指定会话（-l 查看 id；必须已存在）",
     )
     parser.add_argument(
         "-l",
         "--list-sessions",
         action="store_true",
-        help="列出已有会话就退出（不进 REPL；id 供 --session 使用）",
+        help="列出已有会话就退出（不进 REPL；id 供 --resume / --session 使用）",
     )
     parser.add_argument(
         "--stats",
@@ -270,7 +275,8 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         "--session",
         default=None,
         metavar="ID",
-        help="用这个 id 的会话：已存在就接上，不存在就以该 id 开一个（可与 --resume 二选一）",
+        help="用这个 id 的会话：已存在就接上，不存在就以该 id 开一个"
+        "（与 --resume 二选一；--resume <ID> 只恢复已存在的）",
     )
     parser.add_argument(
         "-C", "--root", default=".", help="工作区根目录，文件工具越界即拒（默认当前目录）"
