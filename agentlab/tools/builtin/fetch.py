@@ -5,7 +5,7 @@
 **不解决**：POST/PUT、登录态、cookie、JS 渲染、HTML 正文提取。这四件各自都是独立
 的大问题，先只做"GET 一个 URL，把文本拿回来"。
 
-三条边界，都在这个文件里说死：
+四条边界，都在这个文件里说死：
 
 1. **不需要审批。** 它没有本机副作用：不写文件、不起进程、不改状态。读一个公开网页
    和 `read_file` 同级。真正需要问人的是"拿回来的内容要不要执行"——那是 shell 的事。
@@ -13,6 +13,12 @@
    模型不可能借这个工具把用户的登录态发到别处。
 3. **协议白名单。** 只放 http/https。`file://` 能读本地任意文件、绕过整个工作区检查，
    `ftp://` 同理，一律拒。
+4. **内网拦截（SSRF 防护）。** 这个工具不审批，模型可以把任意 URL 打向 localhost /
+   内网网段 / 云 metadata（169.254.169.254），等于借 agent 当跳板打进用户网络。所以
+   fetch 只放行公网地址：字面 IP 直接判网段，域名先解析、任何一条记录在内网就拒；
+   重定向的每一跳也重新检查，跳转到内网同样被拦。不防蓄意的 DNS rebinding（解析
+   通过后、httpx 建连时可能又解析到别的地址），那要自建 transport 钉死 IP 才补得上；
+   8.5 的目标是挡明显的、无心的内网访问。
 
 它也不是爬虫：不跟随 `<meta refresh>`、不执行 JS、不管 robots.txt。给一个 URL，拿一份
 服务端直接返回的东西。
@@ -20,6 +26,9 @@
 
 from __future__ import annotations
 
+import ipaddress
+import socket
+import urllib.parse
 from collections.abc import Mapping
 
 import httpx
@@ -65,6 +74,30 @@ _TEXTUAL_TYPES = frozenset(
 """没有 `text/` 前缀、但确实是文本的常见类型。其余（image/*、application/pdf、
 application/zip）一律当二进制，不把乱码塞进 prompt。"""
 
+_BLOCKED_IPV4_NETWORKS = frozenset(
+    {
+        ipaddress.ip_network("0.0.0.0/8"),  # 本机网络
+        ipaddress.ip_network("10.0.0.0/8"),  # RFC1918 私有
+        ipaddress.ip_network("100.64.0.0/10"),  # CGNAT（Tailscale 也在里面）
+        ipaddress.ip_network("127.0.0.0/8"),  # loopback
+        ipaddress.ip_network("169.254.0.0/16"),  # link-local（云 metadata 端点）
+        ipaddress.ip_network("172.16.0.0/12"),  # RFC1918 私有
+        ipaddress.ip_network("192.168.0.0/16"),  # RFC1918 私有
+    }
+)
+"""fetch 拒接的 IPv4 网段：一切「不是公网」的地址。"""
+
+_BLOCKED_IPV6_NETWORKS = frozenset(
+    {
+        ipaddress.ip_network("::/128"),  # 未指定
+        ipaddress.ip_network("::1/128"),  # loopback
+        ipaddress.ip_network("::ffff:0:0/96"),  # IPv4-mapped，能当 v4 地址用，必须拦
+        ipaddress.ip_network("fc00::/7"),  # ULA 私有
+        ipaddress.ip_network("fe80::/10"),  # link-local
+    }
+)
+"""fetch 拒接的 IPv6 网段。"""
+
 
 class Fetch(Tool):
     name = "fetch"
@@ -74,6 +107,7 @@ class Fetch(Tool):
         "正文超过 12000 字符会保留头尾并标注截断。"
         "状态码 >= 400 时正文仍是服务端返回的说明，可据此判断是地址错了还是服务端报错。"
         "二进制内容（图片、PDF、压缩包）只返回类型和大小，不返回正文。"
+        "内网地址（localhost、10.* 等私有网段）会被拦截，只放行公网。"
         "写文件、执行命令请用 shell。"
     )
     parameters = {
@@ -93,12 +127,15 @@ class Fetch(Tool):
 
     async def run(self, args: Mapping[str, object]) -> ToolResult:
         url = _get_url_arg(args)
+        # 入口先拦一遍；重定向的每一跳由 event_hooks 里的钩子再拦（见 _reject_internal_hop）。
+        _reject_internal_hostname(_extract_url_hostname(url))
         try:
             async with httpx.AsyncClient(
                 follow_redirects=True,
                 # 连接单独给 10 秒：DNS/握手卡住时，不该把整个 15 秒耗在建连上。
                 timeout=httpx.Timeout(DEFAULT_TIMEOUT_S, connect=10.0),
                 headers={"User-Agent": _USER_AGENT},
+                event_hooks={"request": [_reject_internal_hop]},
             ) as client:
                 async with client.stream("GET", url) as response:
                     body, cut = await _read_limited(response)
@@ -217,10 +254,11 @@ def _decode(body: bytes, charset: str) -> str:
 
 
 def _get_url_arg(args: Mapping[str, object]) -> str:
-    """取 url，并在发请求前挡掉协议越界。
+    """取 url，并挡掉协议越界——这是本文件的第一道安全边界。
 
     `file://` 必须在这里拒：它能让模型读到工作区外的任意文件，等于绕开 `Workspace`
-    的全部检查，且这个工具**不经过审批**。这是本文件唯一的安全边界，不能挪到别处。
+    的全部检查，且这个工具**不经过审批**。第二道边界是内网拦截：`run()` 接着调
+    `_reject_internal_hostname`，重定向的每一跳由钩子 `_reject_internal_hop` 兜住。
     """
     raw = args.get("url")
     if not isinstance(raw, str) or not raw.strip():
@@ -233,6 +271,92 @@ def _get_url_arg(args: Mapping[str, object]) -> str:
             "读本地文件请用 read_file，下载文件请用 shell。"
         )
     return url
+
+
+def _extract_url_hostname(url: str) -> str:
+    """从 URL 里取主机名（IPv6 去括号、去端口）。缺主机名或 URL 畸形时报 ToolError。
+
+    本文件里所有需要"主机名"的地方都走这一个函数：入口检查与重定向钩子共用同一套
+    解析，不会出现两处对 IPv6 括号、端口处理理解不一致。
+    """
+    try:
+        hostname = urllib.parse.urlsplit(url).hostname
+    except ValueError as exc:
+        raise ToolError(f"URL 不合法：{url}（{exc}）") from None
+    if not hostname:
+        raise ToolError(f"URL 缺少主机名：{url}")
+    return hostname
+
+
+def _is_internal_address(
+    address: ipaddress.IPv4Address | ipaddress.IPv6Address,
+) -> bool:
+    """判断一个 IP 是否落在 `_BLOCKED_*_NETWORKS` 里。
+
+    网段写死成两张常量表而不是用 `is_private` 之类的属性：属性的语义随 Python 版本
+    变过（3.13 起 `is_private` 才按 IANA 特殊注册表扩展），安全边界不能依赖解释器版本。
+    """
+    blocked_networks = (
+        _BLOCKED_IPV6_NETWORKS
+        if isinstance(address, ipaddress.IPv6Address)
+        else _BLOCKED_IPV4_NETWORKS
+    )
+    return any(address in network for network in blocked_networks)
+
+
+def _resolve_hostname_addresses(
+    hostname: str,
+) -> tuple[ipaddress.IPv4Address | ipaddress.IPv6Address, ...]:
+    """解析域名，返回全部 A/AAAA 记录（去重）。解析失败返回空元组。
+
+    空元组代表"我们判不了"，不是"安全"：判不了就交给 httpx 自己去连，连不上自然报
+    连接错误。我们的职责是挡掉"解析出来明确在内网"的情况。glibc 的 getaddrinfo 对
+    全数字主机名按 inet_aton 规则解析，所以 `127.1`、`2130706433` 这类字面 IP 的
+    简写形式也会在这里现形，进不到 httpx。
+    """
+    try:
+        address_infos = socket.getaddrinfo(hostname, None, type=socket.SOCK_STREAM)
+    except socket.gaierror:
+        return ()
+    addresses: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = []
+    for address_info in address_infos:
+        address = ipaddress.ip_address(address_info[4][0])
+        if address not in addresses:
+            addresses.append(address)
+    return tuple(addresses)
+
+
+def _reject_internal_hostname(hostname: str) -> None:
+    """字面 IP 直接判网段；域名先解析、只要有一条记录在内网就拒绝。
+
+    名字带 reject：通过就什么都不做，命中就抛 `ToolError` 中止本次请求。
+    域名同时有公网和内网记录（例如公司分域名 DNS）时按保守处理：有一条例内网就拒，
+    SSRF 场景下宁可误伤也不放过。
+    """
+    try:
+        literal_address = ipaddress.ip_address(hostname)
+    except ValueError:
+        addresses = _resolve_hostname_addresses(hostname)
+    else:
+        addresses = (literal_address,)
+    internal_addresses = [address for address in addresses if _is_internal_address(address)]
+    if internal_addresses:
+        raise ToolError(
+            f"已拦截内网地址：{hostname}"
+            f"（{', '.join(str(address) for address in internal_addresses)}）\n"
+            "fetch 只访问公网 http/https，防止模型把 agent 当跳板打进内网（SSRF）。\n"
+            "要访问内网接口，请用 shell 的 curl，在你自己确认之后执行。"
+        )
+
+
+async def _reject_internal_hop(request: httpx.Request) -> None:
+    """httpx 的 request 事件钩子：对**每一个**待发请求（含重定向的每一跳）做内网检查。
+
+    入口 URL 在 `run()` 里已查过一次，这里兜的是重定向：httpx 0.28 对每一跳都会
+    await 一次 request 钩子（`_send_handling_redirects`），钩子里抛异常就中止该跳。
+    必须 async：AsyncClient 无条件 await 钩子，同步钩子会 TypeError。
+    """
+    _reject_internal_hostname(_extract_url_hostname(str(request.url)))
 
 
 def make_fetch_tool(output_sink: OutputSink | None = None) -> Fetch:

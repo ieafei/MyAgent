@@ -827,11 +827,11 @@ README.md 前 3 行是：# MyAgent、空行，以及一句引用语……
 
 ### 3.17 `tools/builtin/fetch.py`（249 行）：GET 一个 URL 拿文本
 
-三条边界写在文件头：**不审批**（无本机副作用，和 read_file 同级）、**每次新建连接**（不带 cookie / Authorization，不带跨任务状态）、**协议白名单只放 http/https**（`file://` 能读工作区外任意文件，必须在这个工具里拦）。
+四条边界写在文件头：**不审批**（无本机副作用，和 read_file 同级）、**每次新建连接**（不带 cookie / Authorization，不带跨任务状态）、**协议白名单只放 http/https**（`file://` 能读工作区外任意文件，必须在这个工具里拦）、**内网拦截**（2026-12-15 加：只放行公网地址，防 SSRF）。
 
 实现要点：**先限字节再限字符**——`aiter_bytes()` 逐块累计到 512 KB 立即停读，不等 `response.text` 把整页读进内存；再 `truncate_output` 到 12k（head_ratio 0.6，网页结论在开头）。二进制按 content-type 拒收并给出"用 shell 落盘"的下一步；4xx/5xx 回 `is_error=True` 但正文照给——服务端说明本身就是模型要的答案。
 
-已知缺口（8.5 统一迭代）：无 network policy，域名 / 网段级白黑名单没做（SSRF 类风险：`http://127.0.0.1:8080/admin` 能 GET）。
+已知缺口（8.5 统一迭代）：network policy 已补（2026-12-15，见 12-15 变更日志）；不防蓄意 DNS rebinding（要自建 transport 钉死 IP）。
 
 ### 3.18 `agentlab/session.py` 重写（307 行）：会话落盘
 
@@ -1399,7 +1399,7 @@ shell.py 执行前先查策略：`forbidden` 直接拒（带原因）、`allow` 
 已完成：M1–M10 + M11 跨会话记忆（2026-12-11）。「程序化接口」（原 M11：`exec --json` / JSONL / SDK）按使用者 12-10 定调搁置——保持「人用 CLI」定位；多 agent 同样搁置（讲解后判断「有点重」）。
 
 1. **M12 会话管理（已完成）**：delete / archive / unarchive / fork / `-l` 标题 / `--resume <ID>`（对齐 codex `session_archive_commands.rs` 与 `codex fork`）；slash commands 扩充搁置（2026-12-14 用户判断无价值，必要时单点加）。
-2. **8.5 已知缺陷统一迭代**：deny_read_paths 已做（2026-12-15）；fetch network policy 先行；联网 opt-in、seccomp/landlock 偏重，继续压后。
+2. **8.5 已知缺陷统一迭代**：deny_read_paths 已做（2026-12-15）；fetch network policy 已做（2026-12-15）；联网 opt-in、seccomp/landlock 偏重，继续压后。
 3. **shell 待补**（遗留）：后台任务（`&` 与 `wait`）、危险模式清单随实际使用再补。
 
 工具侧遗留口子（现在已经真会执行，风险从"潜在"变"现实"）：
@@ -1506,6 +1506,7 @@ M2 进展：`tools/base.py` ✅（3.6）→ `registry.py` ✅（3.11）→ `buil
 | 2026-12-14 | **`-l` 会话列表加标题（本提交）**：对齐 codex `display_label` 语义（有名字用名字、没名字用第一条消息 preview）——agentlab 会话没有名字层，标题取文件里**第一条有文本的 user 消息**：`Session` 加 `preview` 字段，`_read` 读回时顺手收集（必须在 `trim()` 之前收——裁剪从头删消息会把它删掉；不单独落盘，消息本身就在文件里，存两份必然漂移）；`_print_sessions` 活动/归档两段行内用 `flatten_and_clip(preview, 24)` 压平并截断（中文一字两列，30 会把条数挤折行）。验证：真实 `agentlab -l` 10 个会话全部带标题；/tmp 隔离环境归档段同样生效；ruff + mypy 全绿 |
 | 2026-12-14 | **修 `--resume <ID>` 被静默吞成任务（用户实测踩到，本提交）**：`--resume` 原是 store_true，`agentlab --resume <id>` 的 id 落到位置参数 prompt 被当成新消息发给模型（花一次 API 钱把会话 id 当问题答了）。改 `nargs="?"`（const=True）：不带值接最近、带 ID 恢复指定**已存在**会话（对齐 codex `codex resume <SESSION_ID>`）；被吞的值必须过 id 白名单且会话存在，否则报错 exit 2 并给出路（-l 查看 / --session 新建）——3.22 拆参决策反转，理由：当年怕「任务被吞成 id」，但拆开后「id 被吞成任务」更隐蔽更贵；误伤面核对过（任务字符串须长成时间戳且有同名会话，现实不存在）。顺带支持 `--resume <ID> "任务"` 接指定会话单发。验证：恢复指定会话（:q 管道不调 API）/ 不存在 id 报错 / 非法 id 报错 / 不带值接最近回归 / 互斥回归，全部贴真实输出；ruff + mypy 全绿 |
 | 2026-12-14 | **fork：复制会话开新枝（本提交）**：对齐 codex `codex fork <SESSION_ID>`（新 id、历史完整复制、之后两边各自追加互不影响；源只认**活动**会话，归档的先 `--unarchive`）。存储层 `SessionStore.fork_session(source, new)` 用 `shutil.copyfile` 字节级复制——不解析不裁剪，坏行/未知 type/原始 ts 原样保留，逐字节相同；`copyfile` 不带 mtime，fork 出的会话在 `-l` 自然排最前。CLI `--fork [ID]` 与 `--resume` 同构（不带值 fork 最近，对应 codex `--last`；agentlab 无 picker，"选一个"由 `-l` + 带 ID 承担），fork 后直接进新会话继续；`--fork` 与 `--resume/--session`、`-l`、`--stats`、会话管理三兄弟互斥。与 codex 的刻意差异记在 docstring：codex 支持按 turn 裁剪 fork（`last_turn_id`/`before_turn_id`），agentlab 文件模型没有 turn 边界，不做。验证：/tmp/test_fork.sh 6 组全过（fork 指定 / 新文件逐字节相同 / -l 排最前且标题随源 / 不带值 fork 最近 / 不存在 id、归档 id、互斥三错误路径 / 追加后两边独立：fork 会话 17 条、源 5 条不变）；ruff + mypy 全绿 |
+| 2026-12-15 | **fetch network policy：只放行公网地址（8.5 之二，本提交）**：fetch 是不审批工具，模型能把任意 URL 打向 localhost / 内网 / 云 metadata（SSRF 风险）。`fetch.py` 加第二道边界（`_reject_internal_hostname` + 重定向钩子 `_reject_internal_hop`）：字面 IP 直接判网段，域名先解析、任何一条记录在内网就拒（保守：宁可误伤）；网段写死成 `_BLOCKED_IPV4_NETWORKS` / `_BLOCKED_IPV6_NETWORKS` 两张常量表（不用 `is_private` 属性——语义随 Python 版本变过，安全边界不依赖解释器版本）；v4 拦 loopback/RFC1918/CGNAT(100.64)/link-local/0.0.0.0，v6 拦 ::1/::/ULA(fc00::/7)/fe80::/10/::ffff:0:0/96（v4-mapped 能当 v4 用，不拦就绕过）。重定向兜底用 httpx `event_hooks` request 钩子：0.28 对每一跳都 await 钩子（实测 3 跳 3 次调用），钩子里抛 ToolError 即中止该跳；钩子必须 async（AsyncClient 无条件 await，同步钩子 TypeError——实测踩到）。与 codex 的刻意差异：codex NetworkPolicy 是白名单模型（Restricted=精确域名 https 白名单）且默认 Unrestricted（企业托管），agentlab 无 config 体系，做内建**黑名单**默认全拦内网，管住「明显的、无心的」内网访问；DNS rebinding 不防（解析后建连前可能换解析结果，要自建 transport 钉死 IP，超出 8.5 目标），写进 docstring。验证：/tmp/test_fetch_network_policy.py 20 项全过（15 种内网写法含 `127.1`/`2130706433` inet_aton 简写、`::ffff:127.0.0.1` 变体 / 公网域名放行 / 钩子直调 / 本地服务器端到端拦截 / example.com 公网回归）；入口真实跑一条（模型 fetch 127.0.0.1:8000 被拦，读懂消息后主动解释并建议改 shell curl 且声明需确认）；ruff + mypy 全绿 |
 | 2026-12-15 | **deny_read：沙箱挡读敏感路径（8.5 之一，本提交）**：`--ro-bind / /` 只挡写不挡读，沙箱内命令能 `cat ~/.ssh/id_rsa` 读走秘密。`sandbox.py` 加 `DEFAULT_DENY_READ_PATHS`（`.ssh`/`.aws`/`.gnupg`/`.netrc`/`.git-credentials`/`.docker/config.json`），两档沙箱都生效：目录用 `--perms 000 --tmpfs + --remount-ro` 盖空（对齐 codex `append_existing_unreadable_path_args`），文件用 `--ro-bind-data /dev/null fd`（实测 bind /dev/null 设备节点在 user namespace 里 open 报 Permission denied、tmpfs 挂文件路径会把文件变目录，bind-data 是 codex 同款）；掩码排在 workspace bind 之后（bwrap 后挂优先，home 启动时秘密不被 bind 带回来）；不存在的路径跳过、workspace 自身防御。接口升级：`build_sandbox_argv` 返回 `(argv, bind_data_fds)`，shell `_execute` spawn 时 `pass_fds` 传递、finally 关闭父进程侧 fd。与 codex 的刻意差异：codex 清单来自 config 层支持 glob，agentlab 无 config 体系做内建默认。验证：/tmp/test_deny_read.sh 7 组（home 启动时 id_rsa Permission denied / /tmp workspace 同挡 / .netrc 读 0 字节 / 不存在跳过 / 普通命令+工作区可写回归 / read-only 写拒+挡读 / danger 裸跑）；真实端到端跑通（模型拒 cat 私钥是安全意识、`ls ~/.ssh` 被 command_policy 默认问人档拦住——policy 问询层 + 沙箱物理层两层关系照常）；ruff + mypy 全绿 |
 
 ### 2026-11-18 的两条调整

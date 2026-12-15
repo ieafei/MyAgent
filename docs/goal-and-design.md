@@ -483,7 +483,7 @@ agent 每轮对话都从零开始，用户的持久偏好与踩过的坑每次�
 | 缺陷 | 现状 | 正解（codex） |
 |---|---|---|
 | shell 沙箱断网无 opt-in | 沙箱一刀切断网，联网命令「弹了审批也必失败」，没有受控网络通道 | managed network：受控代理按需放行网络访问 |
-| fetch 无 network policy | fetch 可 GET 任意 http/https URL，无域名白/黑名单（SSRF 类风险） | network-policy：域名 / 协议级别限制 |
+| fetch 无 network policy | fetch 可 GET 任意 http/https URL，无域名白/黑名单（SSRF 类风险） | 2026-12-15 已做：内建黑名单（字面 IP 判网段、域名解析后判、重定向逐跳判），默认全拦内网；不防蓄意 DNS rebinding |
 | 沙箱未做 seccomp / landlock | 只有 bwrap（mount + user + network namespace），无 syscall 过滤 | seccomp + landlock 纵深防御 |
 | 沙箱不挡「读」敏感路径 | `--ro-bind / /` 只挡写不挡读，命令能读 `~/.ssh`、`/etc/passwd` 等 | 2026-12-15 已做：`DEFAULT_DENY_READ_PATHS`（目录 tmpfs 000、文件 `--ro-bind-data /dev/null`） |
 
