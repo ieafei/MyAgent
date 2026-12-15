@@ -2,8 +2,8 @@
 
 解决的问题：一句话跑完，进程还在，下一句要接得上上一句；**进程退出后也要接得上**（`--resume`）。
 
-**不解决**：压缩（`context.py` 的事）、并发（单进程一个 REPL 天然串行）、加密
-（文件里就是对话原文，和终端回滚缓冲一个级别）。
+同一台 Linux 主机上的多个终端共用会话目录。写操作持短时目录锁，不跨模型请求持锁。
+不负责上下文压缩和加密。
 
 两样东西：
 
@@ -35,12 +35,15 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import logging
 import os
 import re
 import shutil
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
@@ -79,6 +82,12 @@ _ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _ROLES = frozenset({"system", "user", "assistant", "tool"})
 
 
+def _get_file_version(path: Path) -> tuple[int, int, int, int]:
+    """文件身份和内容版本。旧终端不能向已被替换或改写的历史追加。"""
+    metadata = path.stat()
+    return metadata.st_dev, metadata.st_ino, metadata.st_size, metadata.st_mtime_ns
+
+
 @dataclass(slots=True)
 class Session:
     """一个会话的全部状态：我是哪一串消息。
@@ -97,6 +106,8 @@ class Session:
     读回时顺手从文件头收集（`_read`），不单独落盘——消息本身就在文件里，存两份
     必然漂移。新开的会话没有它（空串）；`trim()` 裁历史不影响（收集发生在裁剪前）。
     """
+    file_version: tuple[int, int, int, int] | None = field(default=None, repr=False, compare=False)
+    """仅在内存中用于保存前核对；None 表示从未落盘的新会话。"""
 
     def append(self, *messages: Message) -> None:
         """追加一轮任务的**原始**消息。
@@ -201,7 +212,7 @@ def _record_to_message(raw: object) -> Message:
 
 
 class SessionStore:
-    """会话文件的读写。一个 id ↔ 一个 `{id}.jsonl`，只追加。
+    """同一会话目录内，活动区和归档区共享一个 ID 空间。归档保留 ID，删除释放 ID。
 
     空会话不落文件：`open()` 只读，`save()` 才创建。否则 `--resume`（取最新）
     会翻到一堆一个字的空壳。
@@ -219,7 +230,7 @@ class SessionStore:
 
     def path(self, session_id: str) -> Path:
         """活动会话的文件路径。**先校验 id**：这个值会直接拼进文件名。"""
-        if not _ID_RE.match(session_id):
+        if not _ID_RE.fullmatch(session_id):
             raise ValueError(
                 f"非法会话 id：{session_id!r}"
                 "（只允许字母、数字、'.' '_' '-'，须以字母或数字开头，最长 64）"
@@ -230,20 +241,54 @@ class SessionStore:
         """归档会话的文件路径。校验和拼法都复用 `path()`，只换目录。"""
         return self.directory / ARCHIVED_DIR / self.path(session_id).name
 
-    def open(self, session_id: str) -> Session:
-        """读回一个**活动**会话；文件不存在就返回一个空会话（不建文件）。
+    def is_id_in_use(self, session_id: str) -> bool:
+        """自动选名和分叉时跳过任一区已用的 ID，包括旧版遗留的冲突。"""
+        return self.path(session_id).exists() or self.archived_path(session_id).exists()
 
-        归档会话这里读不到——`--resume` / `--session` 只该看到活动区，
-        归档区的读回用 `open_archived`。
-        """
-        if not self.path(session_id).exists():
-            return Session(id=session_id)
-        return self._read(self.path(session_id), session_id)
+    def find_session_path(self, session_id: str) -> Path | None:
+        """按 ID 找到唯一历史。旧数据有歧义时不替用户选择，写操作在锁内调用。"""
+        active_path = self.path(session_id)
+        archived_path = self.archived_path(session_id)
+        if archived_path.exists():
+            if active_path.exists():
+                raise FileExistsError(
+                    f"活动区和归档区都有会话 {session_id}，两份历史均已保留。"
+                    f"可用 --fork {session_id} 复制活动历史"
+                )
+            return archived_path
+        return active_path if active_path.exists() else None
+
+    def _find_active_path(self, session_id: str) -> Path | None:
+        """归档 ID 不能用于新建、续聊或追加。"""
+        session_path = self.find_session_path(session_id)
+        if session_path is not None and session_path.parent != self.directory:
+            raise FileExistsError(f"会话 {session_id} 已归档，请先 --unarchive {session_id}")
+        return session_path
+
+    @contextmanager
+    def _lock_directory(self) -> Iterator[None]:
+        """用同一把目录锁串行化检查和写入。锁单个文件无法保护尚不存在的目标。"""
+        self.directory.mkdir(parents=True, exist_ok=True)
+        directory_fd = os.open(self.directory, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(directory_fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(directory_fd)
+
+    def open(self, session_id: str, *, create_if_missing: bool = True) -> Session:
+        """打开活动历史。只有两区都空闲且允许新建时，才返回尚未落盘的空会话。"""
+        active_path = self._find_active_path(session_id)
+        if active_path is not None:
+            return self._read(active_path, session_id)
+        if not create_if_missing:
+            raise FileNotFoundError(
+                f"没有会话 {session_id}，请用 -l 查看已有会话或用 --session {session_id} 新建"
+            )
+        return Session(id=session_id)
 
     def open_archived(self, session_id: str) -> Session:
-        """读回一个**归档**会话；文件不存在就返回一个空会话。与 `open` 对称。"""
-        if not self.archived_path(session_id).exists():
-            return Session(id=session_id)
+        """只读指定的归档历史。归档区不能直接创建会话。"""
         return self._read(self.archived_path(session_id), session_id)
 
     def save(self, session: Session, *messages: Message) -> None:
@@ -257,9 +302,7 @@ class SessionStore:
         游标必须跟着改；漏改一次就会重写或漏写一段历史。这里让调用方交出
         "这批是新的"，不留第二份账。
 
-        顺序是刻意的：写盘失败就抛异常，内存不动——反过来会造出"屏幕上续上了、
-        重启后没了"的历史，那种不一致最难排查。一次 run 的所有消息拼成一次
-        `write`，不会看到半批。
+        先写盘再更新内存。两个终端同时使用同一个 ID 时，拒绝把旧上下文写进新历史。
         """
         if not messages:
             return
@@ -268,7 +311,16 @@ class SessionStore:
             {"type": "message", "ts": now, "message": _message_to_record(m)}
             for m in messages
         ]
-        append_lines(self.path(session.id), records)
+        with self._lock_directory():
+            active_path = self._find_active_path(session.id)
+            if session.file_version is None:
+                if active_path is not None:
+                    raise FileExistsError(f"会话 {session.id} 已被占用，请换用新的会话 ID")
+                active_path = self.path(session.id)
+            elif active_path is None or _get_file_version(active_path) != session.file_version:
+                raise OSError(f"会话 {session.id} 已变更或删除，请重新打开会话")
+            append_lines(active_path, records)
+            session.file_version = _get_file_version(active_path)
         session.append(*messages)
 
     def ids(self) -> list[str]:
@@ -287,17 +339,21 @@ class SessionStore:
         """扫一个目录里的 `*.jsonl`，按 mtime 从新到旧返回 stem（过白名单）。"""
         if not directory.exists():
             return []
-        files = sorted(
-            directory.glob("*.jsonl"),
-            key=lambda p: p.stat().st_mtime,
-            reverse=True,
-        )
-        return [p.stem for p in files if _ID_RE.match(p.stem)]
+        modified_at: dict[str, int] = {}
+        for session_path in directory.glob("*.jsonl"):
+            if not _ID_RE.fullmatch(session_path.stem):
+                continue
+            try:
+                modified_at[session_path.stem] = session_path.stat().st_mtime_ns
+            except FileNotFoundError:
+                # 扫描期间被另一终端归档、恢复或删除。
+                continue
+        return sorted(modified_at, key=modified_at.__getitem__, reverse=True)
 
     def latest(self) -> Session | None:
         """最近更新的那个活动会话；一个都没有就返回 None。`--resume` 不带 id 时用。"""
         ids = self.ids()
-        return self.open(ids[0]) if ids else None
+        return self.open(ids[0], create_if_missing=False) if ids else None
 
     def delete_session(self, session_id: str) -> bool:
         """永久删掉一个会话文件，活动区和归档区都找；删掉了返回 True。
@@ -305,45 +361,35 @@ class SessionStore:
         **不确认**：存储层不做交互，要不要问人是 CLI 的事（对齐 codex：`codex delete`
         在 CLI 层确认，存储层只管删）。找不到返回 False，调用方负责把话说清楚。
         """
-        for candidate_path in (self.path(session_id), self.archived_path(session_id)):
-            if candidate_path.exists():
-                candidate_path.unlink()
-                return True
-        return False
+        with self._lock_directory():
+            session_path = self.find_session_path(session_id)
+            if session_path is None:
+                return False
+            session_path.unlink()
+            return True
 
     def archive_session(self, session_id: str) -> bool:
-        """活动会话移进 `archived/`。只对活动区生效：归档区没有就返回 False。
-
-        对齐 codex 的 `codex archive`：搜索范围只有 active。移动而不是复制——
-        一个 id 永远只有一个文件，`delete_session` 和 `--resume` 才不会看到两份。
-        """
-        active_path = self.path(session_id)
-        if not active_path.exists():
-            return False
-        archived_path = self.archived_path(session_id)
-        archived_path.parent.mkdir(parents=True, exist_ok=True)
-        active_path.rename(archived_path)
-        return True
+        """只有唯一的活动历史可以归档，目标已占用时禁止覆盖。"""
+        with self._lock_directory():
+            active_path = self.path(session_id)
+            if self.find_session_path(session_id) != active_path:
+                return False
+            archived_path = self.archived_path(session_id)
+            archived_path.parent.mkdir(parents=True, exist_ok=True)
+            active_path.rename(archived_path)
+            return True
 
     def unarchive_session(self, session_id: str) -> bool:
-        """归档会话移回活动区。只对归档区生效，对齐 codex 的 `codex unarchive`。
-
-        活动区已有同名文件时 `rename` 会静默覆盖它，所以先拒掉——两边名字一样却内容
-        不同，是"同一个 id 写了两次"的信号，静默覆盖会把历史抹掉。
-        """
-        archived_path = self.archived_path(session_id)
-        if not archived_path.exists():
-            return False
-        active_path = self.path(session_id)
-        if active_path.exists():
-            raise FileExistsError(
-                f"活动区已有会话 {session_id}，不能恢复同名的归档会话"
-            )
-        archived_path.rename(active_path)
-        return True
+        """归档和恢复使用同一条唯一性规则，避免 rename 覆盖原有历史。"""
+        with self._lock_directory():
+            archived_path = self.archived_path(session_id)
+            if self.find_session_path(session_id) != archived_path:
+                return False
+            archived_path.rename(self.path(session_id))
+            return True
 
     def fork_session(self, source_session_id: str, new_session_id: str) -> Session | None:
-        """把 `source_session_id` 的历史复制成 `new_session_id` 的新会话；源不在活动区返回 None。
+        """把活动历史复制到新 ID。源不存在返回 None，已归档则提示先恢复。
 
         对齐 codex 的 `codex fork <SESSION_ID>`：fork 源只有**活动**会话（归档的先
         `--unarchive`），fork 出的是个全新 id、历史完整复制的会话，之后两边各自追加
@@ -351,16 +397,29 @@ class SessionStore:
         `before_turn_id`），agentlab 不做——文件模型没有 turn 边界，要裁剪不如 fork
         完让 `trim()` 处理。
 
-        为什么用 `shutil.copyfile` 而不是读回再写：fork 是文件级复制，不解析、不裁剪、
-        不重写——坏行、未知 `type`、原始时间戳原样保留（读回时照旧跳过），复制出的
-        历史和原会话逐字节相同。`copyfile` 不带 mtime，新文件的时间就是现在，
-        `ids()` 里 fork 出来的会话自然排最前。
+        按字节复制，保留原始时间戳、坏行及未知类型。排他创建目标，复制失败时清理残片。
         """
         source_path = self.path(source_session_id)
-        if not source_path.exists():
-            return None
-        shutil.copyfile(source_path, self.path(new_session_id))
-        return self.open(new_session_id)
+        target_path = self.path(new_session_id)
+        with self._lock_directory():
+            # 显式 fork 只读活动文件，旧版两区同名时也能把活动历史复制到新 ID。
+            if not source_path.exists():
+                if self.archived_path(source_session_id).exists():
+                    raise FileExistsError(
+                        f"会话 {source_session_id} 已归档，请先 --unarchive {source_session_id}"
+                    )
+                return None
+            if self.is_id_in_use(new_session_id):
+                raise FileExistsError(f"会话 {new_session_id} 已被占用，无法复制到同名会话")
+            with source_path.open("rb") as source_file:
+                target_file = target_path.open("xb")
+                try:
+                    with target_file:
+                        shutil.copyfileobj(source_file, target_file)
+                except BaseException:
+                    target_path.unlink(missing_ok=True)
+                    raise
+            return self._read(target_path, new_session_id)
 
     def _read(self, session_path: Path, session_id: str) -> Session:
         """逐行读回。坏行记 warning 跳过，不整体失败（截断的最后一行是常态）。
@@ -368,6 +427,7 @@ class SessionStore:
         `session_path` 由调用方给出：`open` 传活动区的、`open_archived` 传归档区的，
         读回逻辑本身不知道也不关心文件躺在哪个目录。
         """
+        file_version = _get_file_version(session_path)
         messages: list[Message] = []
         stamps: list[float] = []
         bad = 0
@@ -400,6 +460,7 @@ class SessionStore:
             created_at=min(stamps) if stamps else time.time(),
             updated_at=max(stamps) if stamps else time.time(),
             preview=first_user_text,
+            file_version=file_version,
         )
         dropped = session.trim(self._max_messages)
         if bad or dropped:

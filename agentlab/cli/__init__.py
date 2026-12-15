@@ -165,10 +165,11 @@ def _run_session_action(
     退出码跟随入口的口径：失败 2（`_resolve_session` 同款），成功 0。
     """
     try:
-        # 先校验 id（白名单，挡住 `../../etc/passwd` 这类拼路径的），再考虑确认：
-        # 非法 id 不该先弹一道确认，然后才说"哦，这 id 不合法"。
-        store.path(session_id)
         if action == "delete" and not assume_yes:
+            # 确认前先排除非法 ID 和同名冲突，删除时存储层还会在锁内复查。
+            if store.find_session_path(session_id) is None:
+                console.print(f"[red]没有找到会话 {escape(session_id)}[/]")
+                return 2
             if not sys.stdin.isatty():
                 # 没人能回答时没有"取消"可言——这是错误，不是用户说 n。
                 # 对齐 codex：无 tty 又无 --force 直接报错退出。
@@ -187,12 +188,8 @@ def _run_session_action(
             done = store.archive_session(session_id)
         else:
             done = store.unarchive_session(session_id)
-    except ValueError as exc:
-        # 异常的 message 已经写了"非法会话 id：…（白名单）"，别套第二层。
-        console.print(f"[red]{exc}[/]")
-        return 2
-    except FileExistsError as exc:
-        console.print(f"[red]{exc}[/]")
+    except (ValueError, OSError) as error:
+        console.print(f"[red]{escape(str(error))}[/]")
         return 2
     if not done:
         scopes = {
@@ -284,8 +281,7 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         "--session",
         default=None,
         metavar="ID",
-        help="用这个 id 的会话：已存在就接上，不存在就以该 id 开一个"
-        "（与 --resume 二选一；--resume <ID> 只恢复已存在的）",
+        help="接上活动会话，ID 未占用时新建。归档仍占用 ID，请先 --unarchive ID",
     )
     parser.add_argument(
         "-C", "--root", default=".", help="工作区根目录，文件工具越界即拒（默认当前目录）"
@@ -302,6 +298,8 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--model", default=None, help="覆盖 AGENTLAB_MODEL")
     parser.add_argument("-v", "--verbose", action="store_true", help="把 [loop]/[think] 日志打出来")
     args = parser.parse_args(argv)
+    if "" in (args.session, args.resume, args.fork, args.delete, args.archive, args.unarchive):
+        parser.error("会话 ID 不能为空")
     if args.resume and args.session:
         # 一个说"接最近的"、一个说"用这个 id"，同时给就是没说清要哪个。
         # 用 parser.error 而不是自己 print：argparse 会顺带打一行用法，退出码也统一是 2。

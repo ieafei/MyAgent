@@ -207,7 +207,11 @@ def _print_sessions(console: Console, store: SessionStore, current: str | None =
         return
     console.print(f"[dim]{len(ids)} 个会话（最近更新的在前）· {store.directory}[/]")
     for session_id in ids:
-        session = store.open(session_id)
+        try:
+            session = store.open(session_id, create_if_missing=False)
+        except OSError as error:
+            console.print(f"  [yellow]{escape(str(error))}[/]")
+            continue
         mark = "[bold cyan]*[/] " if session_id == current else "  "
         when = time.strftime("%m-%d %H:%M", time.localtime(session.updated_at))
         preview_text = flatten_and_clip(session.preview, 24)
@@ -222,7 +226,11 @@ def _print_sessions(console: Console, store: SessionStore, current: str | None =
             f"[dim]{len(archived_ids)} 个已归档 · 用 --unarchive <id> 恢复 · {archived_dir}[/]"
         )
         for session_id in archived_ids:
-            session = store.open_archived(session_id)
+            try:
+                session = store.open_archived(session_id)
+            except OSError as error:
+                console.print(f"  [yellow]{escape(str(error))}[/]")
+                continue
             when = time.strftime("%m-%d %H:%M", time.localtime(session.updated_at))
             preview_text = flatten_and_clip(session.preview, 24)
             title = f" {escape(preview_text)}" if preview_text else ""

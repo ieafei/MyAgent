@@ -34,22 +34,22 @@ _HELP = """:q / exit      退出（历史已落盘，下次 --resume 能接上�
 Ctrl-C           中断当前任务，不退出（历史保持中断前的状态）"""
 
 
-def _new_session_id(store: SessionStore) -> str:
+def _new_session_id(store: SessionStore, *, previous_id: str | None = None) -> str:
     """给新会话起 id：本地时间戳，同一秒撞车就加 `-2`、`-3`。
 
     为什么是时间戳：这个名字人要能在 `:sessions` 里读、要能敲进 `--resume`。
     时间戳可读也可排序，uuid 两头都不占。撞车只在"同一秒内起两个进程"时发生，
     循环加后缀比为此引入 uuid 便宜。
 
-    为什么需要 `store` 参与：光有 `strftime` 不知道这个名字是否已被占用，
-    `-2` 后缀得先问一下磁盘（`path()` 顺便把 id 白名单过一遍）。
+    归档会话以后还能恢复，所以两个区的名字都要避开。
     """
-    base = time.strftime("%Y%m%d-%H%M%S")
-    candidate, n = base, 1
-    while store.path(candidate).exists():
-        n += 1
-        candidate = f"{base}-{n}"
-    return candidate
+    timestamp = time.strftime("%Y%m%d-%H%M%S")
+    session_id = timestamp
+    collision_index = 1
+    while session_id == previous_id or store.is_id_in_use(session_id):
+        collision_index += 1
+        session_id = f"{timestamp}-{collision_index}"
+    return session_id
 
 
 class _ResolvedSession(NamedTuple):
@@ -73,121 +73,49 @@ def _resolve_session(
     session_id: str | None,
     announce_new: bool,
 ) -> _ResolvedSession | None:
-    """决定这次进程用哪个会话；出错时打印原因并返回 `None`。
-
-    名字用 `resolve` 而不是 `open`：这条路径不一定会"打开"什么——不给参数时要新建，
-    `--resume` 时是接最近或恢复指定，`--fork` 时是复制一份开新枝。"确定用哪个"才是
-    它真正做的事。
-
-    五种情况：不给参数按时间戳开新的；`--resume`（不带值）接最近一个；`--resume <ID>`
-    恢复指定的**已存在**会话（对齐 codex 的 `codex resume <SESSION_ID>`，不存在就报错，
-    "恢复"承诺了历史还在，不悄悄开空的）；`--fork`（不带值）/ `--fork <ID>` 复制一个
-    会话的历史开新枝（对齐 codex 的 `codex fork <SESSION_ID>`——新 id、历史逐字节复制、
-    之后两边各自追加互不影响；agentlab 没有 codex 的 picker，"选一个"由 `-l` + 带 ID
-    承担，不带值默认 fork 最近，对应 codex 的 `--last`）；`--session <id>` 用指定 id
-    （有就接上、没有就以它新建）。
-
-    `--fork` 与 `--resume` / `--session` 的互斥由 `_parse_args` 保证，这里假定同一
-    时刻至多一个非空。
-
-    为什么 `--resume` 敢用 `nargs="?"` 吃一个值（3.22 曾因"会把任务吞成 id"拆成两个
-    参数）：吞了就校验——值必须过 id 白名单、会话文件必须存在，否则明确报错并给出路，
-    不存在"吞了就静默用"的路径。反倒是当初拆开的形态才是真坑：`--resume <ID>` 的 ID
-    落到任务位置被当成新消息发给模型（2026-12-14 实测：花一次 API 钱把会话 id 当问题
-    答了一遍）。误伤面也核对过：要被误吞成 id，任务字符串必须长成 `YYYYMMDD-HHMMSS`
-    且恰好有同名会话文件，现实任务不长这样。`--fork` 同构，理由完全一样。
-
-    错误路径**不猜**：要恢复/复制的会话不存在时若悄悄开个空会话，用户会以为历史还在；
-    `--resume` 而一个会话都没有，也直接说清楚，不顺手造一个。
-
-    说明（`notice`）为什么要返回字符串而不是直接打印：REPL 的横幅得先出（它解释了下面
-    那一屏是什么），会话 id 排在横幅之后才读得顺；单发模式又没有横幅。把"说什么"和
-    "什么时候说"分开，两种顺序就都对得上。
-    """
-    if fork:
-        # fork 源只认活动区（对齐 codex：归档会话不在 fork 的视野里，先 --unarchive）。
-        if isinstance(fork, str):
-            try:
-                # `path()` 先过 id 白名单（挡住 `../../etc/passwd` 这类拼路径的），再问文件在不在。
-                source_path = store.path(fork)
-            except ValueError as exc:
-                console.print(f"[red]{exc}[/]")
+    """解析会话选项。存储层统一检查两区，CLI 只决定是否允许新建和如何提示。"""
+    try:
+        if fork:
+            if isinstance(fork, str):
+                source_id = fork
+            else:
+                latest = store.latest()
+                if latest is None:
+                    console.print("[red]还没有可以复制的活动会话，请先创建会话[/]")
+                    return None
+                source_id = latest.id
+            new_session = store.fork_session(source_id, _new_session_id(store))
+            if new_session is None:
+                console.print(f"[red]没有会话 {escape(source_id)}，请用 -l 查看已有会话[/]")
                 return None
-            if not source_path.exists():
-                console.print(
-                    f"[red]没有会话 {escape(fork)}[/]"
-                    f"[dim]：-l 查看现有会话；fork 只认活动会话，归档的先 --unarchive[/]"
-                )
-                return None
-            source_id = fork
-        else:
+            return _ResolvedSession(
+                new_session,
+                f"从 {source_id} fork 出 {new_session.id}"
+                f" · 接上 {len(new_session.messages)} 条历史",
+            )
+
+        if isinstance(resume, str):
+            session = store.open(resume, create_if_missing=False)
+        elif resume:
             latest = store.latest()
             if latest is None:
-                console.print(
-                    f"[red]还没有任何会话可以 fork[/]（目录 {store.directory}）"
-                    "[dim]：直接运行 agentlab 开一个新的[/]"
-                )
+                console.print("[red]还没有可以恢复的活动会话，请先创建会话[/]")
                 return None
-            source_id = latest.id
-        new_session = store.fork_session(source_id, _new_session_id(store))
-        if new_session is None:
-            # 存在性上面已查过，走到这里只可能是同一秒里被别的进程删了。
-            console.print(f"[red]会话 {escape(source_id)} 不见了，fork 没有发生[/]")
-            return None
-        return _ResolvedSession(
-            new_session,
-            f"从 {source_id} fork 出 {new_session.id}"
-            f" · 接上 {len(new_session.messages)} 条历史",
-        )
-
-    if isinstance(resume, str):
-        try:
-            # `path()` 先过 id 白名单（挡住 `../../etc/passwd` 这类拼路径的），再问文件在不在。
-            path = store.path(resume)
-        except ValueError as exc:
-            # 异常的 message 本身已经写了"非法会话 id：…（白名单）"，别再套一层"不是合法的"。
-            console.print(f"[red]{exc}[/]")
-            return None
-        if not path.exists():
-            console.print(
-                f"[red]没有会话 {escape(resume)}[/]"
-                f"[dim]：-l 查看现有会话；要以这个 id 新建，用 --session {escape(resume)}[/]"
-            )
-            return None
-        session = store.open(resume)
-        return _ResolvedSession(
-            session, f"会话 {session.id} · 接上 {len(session.messages)} 条历史"
-        )
-
-    if resume:
-        latest = store.latest()
-        if latest is None:
-            console.print(
-                f"[red]还没有任何会话可以续[/]（目录 {store.directory}）"
-                "[dim]：直接运行 agentlab 开一个新的[/]"
-            )
-            return None
-        return _ResolvedSession(latest, f"会话 {latest.id} · 接上 {len(latest.messages)} 条历史")
-
-    if session_id:
-        try:
-            # `path()` 先过 id 白名单（挡住 `../../etc/passwd` 这类拼路径的），再问文件在不在。
-            path = store.path(session_id)
-        except ValueError as exc:
-            # 异常的 message 本身已经写了"非法会话 id：…（白名单）"，别再套一层"不是合法的"。
-            console.print(f"[red]{exc}[/]")
-            return None
-        if path.exists():
+            session = latest
+        elif session_id is not None:
             session = store.open(session_id)
-            return _ResolvedSession(
-                session, f"会话 {session.id} · 接上 {len(session.messages)} 条历史"
-            )
-        return _ResolvedSession(
-            Session(id=session_id), f"会话 {session_id}（新建，:q 退出，历史落盘）"
-        )
+        else:
+            session = Session(id=_new_session_id(store))
+    except (ValueError, OSError) as error:
+        console.print(f"[red]{escape(str(error))}[/]")
+        return None
 
-    session = Session(id=_new_session_id(store))
-    notice = f"会话 {session.id}（:q 退出，历史落盘）" if announce_new else ""
+    if session.file_version is not None:
+        notice = f"会话 {session.id} · 接上 {len(session.messages)} 条历史"
+    elif announce_new or session_id is not None:
+        notice = f"会话 {session.id}（新建，:q 退出，历史落盘）"
+    else:
+        notice = ""
     return _ResolvedSession(session, notice)
 
 
@@ -238,13 +166,16 @@ def _interactive_loop(
         if not line:
             continue
         if line in {":q", ":quit", "exit", "quit"}:
-            console.print(f"[dim]再见 · 会话 {session.id} 已落盘[/]")
+            if session.file_version is None:
+                console.print("[dim]再见 · 未创建会话文件[/]")
+            else:
+                console.print(f"[dim]再见 · 会话 {session.id}[/]")
             return
         if line == ":reset":
             # 换一个新会话，而不是让 UI 去 clear 会话内部的 list：所有权在会话层。
             # 也**不删旧文件**：存储是只追加的，删文件等于把"可回退"这个好处丢掉。
-            session = Session(id=_new_session_id(store))
-            console.print(f"[dim]已换新会话 {session.id}（上一个留在磁盘上）[/]")
+            session = Session(id=_new_session_id(store, previous_id=session.id))
+            console.print(f"[dim]已换新会话 {session.id}[/]")
             continue
         if line == ":sessions":
             _print_sessions(console, store, session.id)
