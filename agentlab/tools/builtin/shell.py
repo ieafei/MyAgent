@@ -145,7 +145,11 @@ class Shell(Tool):
     async def _execute(self, command: str, timeout: float) -> ToolResult:
         try:
             # 沙箱模式把命令包进 bwrap（缺 bwrap 时 fail-closed），裸跑模式直接 /bin/sh -c。
-            argv = build_sandbox_argv(command, self._sandbox_mode, self._workspace.root)
+            # 第二项是 --ro-bind-data 用的 /dev/null fd（挡读文件类敏感路径），
+            # spawn 时传给子进程、之后父进程侧关闭（子进程已 dup，留着就是泄漏）。
+            argv, bind_data_fds = build_sandbox_argv(
+                command, self._sandbox_mode, self._workspace.root
+            )
         except SandboxUnavailableError as exc:
             return ToolResult.fail(f"命令无法启动：{exc}")
         try:
@@ -157,9 +161,13 @@ class Shell(Tool):
                 # 新会话 = 新进程组：超时才能用 killpg 连子孙进程一起杀。
                 # POSIX only；本项目的目标是本地 Linux work agent。
                 start_new_session=True,
+                pass_fds=bind_data_fds,
             )
         except OSError as exc:
             return ToolResult.fail(f"命令无法启动：{exc}")
+        finally:
+            for fd in bind_data_fds:
+                os.close(fd)
 
         try:
             stdout_bytes, stderr_bytes = await asyncio.wait_for(
