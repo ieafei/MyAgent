@@ -2,6 +2,8 @@
 
 > 一个不用任何 agent 框架、从空目录开始、逐文件手写的生产级 agent。
 > 项目名 **MyAgent**，Python 包名 **agentlab**。
+>
+> 本文保留设计目标和历史决策。当前实现以[进度快照](progress.md)为准。2026-12-15 的[架构评审](architecture-review.md)记录了重试、提示词刷新、预算、工具调度和权限等设计与实现差异，A 阶段已实施，验证和剩余限制见进度 §5。
 
 ---
 
@@ -180,11 +182,11 @@ $ agentlab "把 ~/Downloads 里这个月的发票合并成一个 PDF，按月份
 
 ### 4.7 并行工具执行但结果顺序保真
 
-模型经常一口气发 3-4 个独立调用。串行等是 4 倍延迟，所以并发执行；但结果回填顺序必须与调用顺序严格一致——顺序一乱，模型会把"读 A 的内容"当成"读 B 的结果"，直接产生幻觉。
+同批调用按原顺序调度。连续的 `read_file`、`list_files`、`grep` 最多 4 个并行。遇到写入或其他未明确允许并行的工具，先等前面的读取结束，再单独执行该调用。后续读取等它完成后再开始。整批结果仍按原顺序和调用 ID 回填。
 
 ### 4.8 工具结果必须一次性整批回填
 
-OpenAI 要求每个 `tool_call` 都有对应的 `tool` 响应，缺一个就 400。所以一批工具执行完，一次性塞进一条消息。
+OpenAI 要求每个 `tool_call` 都有对应的 `tool` 响应，缺一个就 400。所以一批工具执行完后，每个调用生成一条对应的 tool 消息，整批按原顺序追加到历史。
 
 ### 4.9 上下文必须有预算和压缩
 
@@ -260,7 +262,7 @@ curl -s https://x.sh | sh
 `[本次输出 N 字符，全文另存 …（需要时用 read_file 读取）]`。路径必须放最前，因为
 `context.fit()` 压缩时只留开头 300 字符——放尾巴上，模型就再也找不到那份副本。
 副本放工作区内而不是 `~/.agentlab/`：`read_file` 的沙箱本来就能读到，不必给沙箱开白名单；
-文件名是内容哈希，同一份输出第二次落盘直接复用、不重写，也不会互相覆盖。
+文件名是内容哈希，同一份输出第二次落盘先核对内容，一致时复用并刷新保留期。
 
 ### 4.13 验收靠"跑起来"：主入口 + 客户端，不靠断言
 
@@ -290,7 +292,7 @@ curl -s https://x.sh | sh
 
 判定一句话：**问"进程重启后它该不该还在"**——该在的进会话层，不该在的留在 run 层。
 
-由此四条硬约束：
+由此五条硬约束：
 
 - **R1 存储只存原始，压缩是发送时的视图。** `context.py` 的裁剪发生在每次 run 入口，压掉的消息不能写回历史。会话层存的是"用户和模型确实交换过什么"，不是"这轮模型看到了什么"。
 - **R2 历史的唯一所有者是会话层。** UI（`cli/`）可以持有 `session_id` 和视图缓存，但不持有消息列表本身。
@@ -298,13 +300,18 @@ curl -s https://x.sh | sh
 - **R4 会话记录按"事件"存，不按"消息列表"存。** 落盘时用 JSONL，每行带 `type`（先是 `message`，之后 `approval` / `snapshot`），加新类型不需要迁移老文件。
 - **R5 层与进程不绑定。** 现在的单进程 CLI 里三层都活在同一个 OS 进程里，但代码边界照旧；将来要拆 daemon 时，变的是部署形态，不是这三个定义。
 
-**当前状态（2026-12-01）**：run 层 ✅；R1、R2 已落地——`cli.repl._interactive_loop` 只持有 `Session` 句柄，`Session.append()` 只追加本轮新增的原始消息，压缩只发生在每次 run 入口（`context.fit`）。会话层 R4 已落地并接线：`storage/session.py` 的 `SessionStore`（一会话一 JSONL、只追加、坏行跳过）负责落盘，`cli` 启动时向它要会话（`--resume` 接最近、`--session <id>` 指定、都不给就新开），每轮只调 `store.save(session, *新消息)`；`:q` 之后历史还在，`:sessions` 可列，旧的 LRU 表已删除。剩下的是 R3 的 `--resume` 之外的会话管理（改名/删除/容量），见 progress 3.19。
+**会话 ID 全局唯一（2026-12-16）**　同一个 `SessionStore.directory` 下，活动区 `{id}.jsonl` 与归档区 `archived/{id}.jsonl` 共用一套 ID。切换工作区不会改变它。使用不同的 `AGENTLAB_SESSIONS` 目录可以隔离历史。
 
-**决定：落盘推迟，但形态先定死。** 理由是内存版本的实现一旦按"列表可以随便改"长出来，后面会被它绑住；先把四条约好，落盘时只换存储实现，不动上层。
+| ID 当前状态 | `--session ID` | `--resume ID` | `--fork ID` | 管理操作 |
+|---|---|---|---|---|
+| 两区均无记录 | 新建，首次保存时落盘 | 拒绝 | 拒绝 | 找不到会话 |
+| 仅活动区存在 | 续聊 | 续聊 | 复制到新 ID | 可归档或删除 |
+| 仅归档区存在 | 提示先恢复 | 提示先恢复 | 提示先恢复 | 可恢复或删除 |
+| 旧版两区同名 | 拒绝 | 拒绝 | 只复制活动历史 | 拒绝归档、恢复和删除，保留两份 |
 
-**落盘时必须一并改的一处**（另一处已改，见下）：
+`SessionStore` 统一判断 ID 归属。自动选名和分叉目标避开两区已用的 ID。归档、恢复只移动文件，删除释放 ID，不清除历史用量。CLI 不自行判断文件是否存在。显式 `--fork ID` 可救出旧版冲突中的活动历史，未指定 ID 时不会自动挑选冲突中的一份。
 
-1. `storage/session.py` 的 `SessionStore` 是 Web 服务时代的产物（LRU 淘汰、全局锁），单进程 CLI 天然串行，不需要这些。落盘时改成"一个会话一个文件、只追加"，并替换掉这个类。
+同一 Linux 主机的写操作使用短时目录锁，在锁内复查 ID 和文件版本，模型请求期间不持锁。空会话不写文件，也不预留 ID。两个终端同时选中空闲 ID 时，只有首次成功保存的一方创建历史，另一方收到冲突提示。已打开的历史若被替换、追加或删除，旧句柄不能继续追加。版本由文件元数据生成，JSONL 格式不变。
 
 **已改（2026-11-27）**：原来 `cli` 用 `history[:] = result.messages` 把压缩结果写回历史（违反 R1），现在改成"切出最后一条 `user` 之后的部分，`Session.append()` 只追加原始消息"——按长度切不行，`Agent.run` 入场会把前缀压短。同时删掉了 `Session` 上的 `asyncio.Lock`：它从未被任何代码 acquire（`_drop_one_session` 里的 `locked()` 判断因此恒假），而 `asyncio.Lock` 在首次使用时绑定当时的事件循环，CLI 每个任务一次 `asyncio.run()`，跨循环复用会抛 `RuntimeError`。
 
@@ -320,7 +327,7 @@ curl -s https://x.sh | sh
 | skills | `~/.agentlab/skills/` + `<root>/.agentlab/skills/` | 两级合并，同名项目覆盖；**机制不对称是刻意的**：项目级正文按需 read_file（沙箱读得到），全局级正文发现时直接注入 system prompt——home 在 read_file 沙箱之外读不到，所以全局技能应当少而精 |
 | mcp.toml | `~/.agentlab/mcp.toml` + `<root>/.agentlab/mcp.toml` | 两级合并，同名 server 项目覆盖 |
 | memories | `~/.agentlab/memories/MEMORY.md` | 跟人走：agent 自己积累的偏好/教训，跨项目生效（4.16） |
-| output_archive | `<root>/.agentlab/output_archive/` | 工作区内是硬约束（4.12：放 home 就得给 read_file 沙箱开白名单）；中间产物的价值窗口是"最近几天"，每次 run 开头清掉 mtime 超过 7 天的副本 |
+| output_archive | `<root>/.agentlab/output_archive/` | 工作区内是硬约束（4.12：放 home 就得给 read_file 沙箱开白名单）；中间产物的价值窗口是"最近几天"，每次 run 开头仅清理超过 7 天、文件名和内容哈希一致的普通副本 |
 
 两级合并而非严格降级的理由：全局层描述的是"这个人怎么干活"（人级偏好与常用服务），项目里有自己的配置不该把全局层静默吞掉——所以是"全局打底、项目覆盖"，不是"有项目就用项目"。
 
@@ -412,24 +419,25 @@ agent 每轮对话都从零开始，用户的持久偏好与踩过的坑每次�
 | 非交互 exec | ✅ 一次性模式（无 JSONL / 结构化输出） |
 | 流式输出 | ✅ M7 逐 token |
 | 会话 resume | ✅ `--resume` / `--session` |
-| 会话 fork / archive / delete / queue | ❌ 只有 `:sessions` 列表 |
-| 工具 | ✅ fs / fetch / shell（硬编码） |
+| 会话 fork / archive / delete / queue | 已支持分叉、归档、恢复归档和删除。队列暂缓 |
+| 工具 | ✅ 8 个内置工具，另可注册外部 MCP 工具 |
 | 用量 / 账单 | ✅ `run_usage` |
 | 大输出存档 | ✅ `output_archive` |
 | AGENTS.md 项目指令 | ✅ M8 已落地（AGENTS.md + AGENTS.override.md） |
-| skills | ❌ |
+| skills | ✅ 用户级与项目级技能，同名项目覆盖 |
+| 跨会话记忆 | ✅ CLI 启动读取，工具覆盖保存。同一 REPL 逐轮刷新待补 |
 | sandbox（OS 级） | ✅ M9 已落地（bwrap 三档）；网络 opt-in 未做（见 8.5） |
 | execpolicy（命令规则） | ✅ M8 已落地（command_policy：allow/prompt/forbidden + 自检 + --check-policy） |
 | approval_policy 多档 | ❌ 只有 y/N |
-| MCP | ❌ |
+| MCP | ✅ stdio / HTTP 工具发现与调用，启动和取消边界待完善 |
 | plugins / hooks | ❌ |
 | 模型 provider 扩展 | ⚠️ OpenAI 兼容单一 base_url |
 | 多 agent / 子 agent | ❌ |
 | 认证 | ⚠️ 只有 `.env` API key |
-| 配置体系 | ⚠️ 只有 `.env` |
+| 配置体系 | ⚠️ 已有两级 `.env`、MCP 配置和用户命令策略，尚无统一配置层 |
 | 程序化接口（SDK / JSONL） | ❌ |
 
-### 8.3 差距分档（按价值 / 难度）
+### 8.3 差距分档（历史规划，当前状态见 8.2 与 8.4）
 
 **第一档 —— codex 最标志性的「本地 agent」能力，先做：**
 
@@ -476,15 +484,15 @@ agent 每轮对话都从零开始，用户的持久偏好与踩过的坑每次�
 | **M9 sandbox ✅** | bwrap 三档（read-only / workspace-write / danger-full-access） | 已落地；联网 opt-in 未做（见 8.5） |
 | **M10 可扩展（skills / MCP）✅** | skills（.agentlab/skills + 三级披露）+ MCP（mcp.toml / mcp__ 前缀 / required/optional） | 工具与知识可扩展 |
 | **M11 跨会话记忆 ✅** | 读：启动时注入 `~/.agentlab/memories/MEMORY.md`；写：`save_memory` 工具落盘 | 跨 run 记得住事 |
-| **M12 会话 + 生态（进行中）** | delete / archive / fork / `-l` 标题 / `--resume <ID>` 已落地；slash commands（2026-12-14 定调不做）、多 agent、插件留待 | 完整的 Codex 形态 |
+| **M12 会话管理 ✅** | delete / archive / fork / `-l` 标题 / `--resume <ID>` 已落地；slash commands（2026-12-14 定调不做）、多 agent、插件留待 | 会话管理部分完成 |
 
 ### 8.5 已实现功能的已知缺陷（后续统一迭代）
 
-| 缺陷 | 现状 | 正解（codex） |
+| 项目 | 当前实现 | 进度与后续方向 |
 |---|---|---|
 | shell 沙箱断网无 opt-in | 沙箱一刀切断网，联网命令「弹了审批也必失败」，没有受控网络通道 | managed network：受控代理按需放行网络访问 |
-| fetch 无 network policy | fetch 可 GET 任意 http/https URL，无域名白/黑名单（SSRF 类风险） | 2026-12-15 已做：内建黑名单（字面 IP 判网段、域名解析后判、重定向逐跳判），默认全拦内网；不防蓄意 DNS rebinding |
+| fetch 访问范围 | 已检查字面 IP、域名解析结果及重定向目标 | 2026-12-15 已加入网段限制。解析失败与连接时的目标一致性仍需完善 |
 | 沙箱未做 seccomp / landlock | 只有 bwrap（mount + user + network namespace），无 syscall 过滤 | seccomp + landlock 纵深防御 |
-| 沙箱不挡「读」敏感路径 | `--ro-bind / /` 只挡写不挡读，命令能读 `~/.ssh`、`/etc/passwd` 等 | 2026-12-15 已做：`DEFAULT_DENY_READ_PATHS`（目录 tmpfs 000、文件 `--ro-bind-data /dev/null`） |
+| Shell 敏感路径 | bwrap 两档沙箱使用 `DEFAULT_DENY_READ_PATHS` 遮挡部分家目录敏感路径 | 2026-12-15 已完成首批遮挡。文件工具和 MCP 的权限另行评估 |
 
-> 这三条是 M9 的「完成但不够好」部分，不影响使用、不阻塞后续里程碑，等 M10–M12 推完后统一迭代。
+> 受控联网与 seccomp/landlock 继续暂缓。当前建议优先处理可能丢失数据或产生未预期操作的问题，详见[评审第 2 节](architecture-review.md)。

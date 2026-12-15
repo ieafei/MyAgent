@@ -1,6 +1,6 @@
 # MyAgent · 当前进展
 
-> 最后更新：2026-12-08
+> 最后更新于 2026-12-16
 > 文档目的：记录"现在到哪一步了"，方便随时中断、随时接上。
 >
 > **2026-12-02 重命名说明**：本日志写作时还是扁平目录，之后做了一轮目录/命名重构，下文旧名按此映射：
@@ -15,15 +15,16 @@
 
 | 项 | 值 |
 |---|---|
-| 当前阶段 | **M11 已完成（2026-12-11），M12 会话管理进行中**：M1–M11 全部落地。M11 = 跨会话记忆（`assembly/memory.py` 读注入 + `tools/builtin/memory.py` 写落盘，`b7246ee`）；原 M11「程序化接口」按 2026-12-10 定调搁置（人用 CLI）。M12 = 会话 + 生态：delete / archive 起步，fork / slash commands 排队，多 agent 搁置（有点重）。最终形态对标 **Codex CLI 的功能面**（goal-and-design 第 8 节），实现走自己的精简路线。shell 命令现在是「策略判定 → 人工审批 → bwrap 沙箱」三层：`command_policy` 先判（allow 免审 / forbidden 直拒），中间档才问人，放行后套 bwrap 物理隔离 |
-| 已完成文件 | `agentlab/` 下 32 个 py（`core/` 6、`llm/` 3、`storage/` 5、`tools/` 7、`tools/builtin/` 4、`cli/` 6）；`agentlab` 命令由 `pyproject.toml` 的 console script 提供 |
-| 可运行能力 | **`agentlab` 命令可用**：不带参数进 REPL（历史落盘 `~/.agentlab/sessions/`，`:q` 后 `--resume` 接得上；`-l/--list-sessions` 列会话），带一句话跑完也落盘。7 个工具挂在 `-C/--root` 指定的根（默认 cwd）：fs 5 个（越界由 `Workspace.resolve()` 拦）+ shell + fetch。**回答逐 token 流式**（3.26）：正文边生成边打（打字机），工具轮和收工轮都流；过程事件边跑边刷（每步一行、每个工具两行），结束打一行账（步数 / in / out / 缓存 / 耗时）。**shell 三层防护**：`command_policy` 判定（内置危险正则 + `~/.agentlab/command_policy.rules` 用户规则，`--check-policy` 可离线自测）→ y/N 人工审批（无回调 fail-closed）→ bwrap 沙箱（三档，默认 workspace-write：工作区可写、其余只读、断网）。**system prompt 三层拼装**：通用规则（写死）+ 项目指令（`<root>/AGENTS.md` + `AGENTS.override.md`）+ 技能目录（`<root>/.agentlab/skills/*/SKILL.md` 的 name+description）。错误在 `_run` 里消化成人话（`StepLimitError` / `AuthError` / 其他 `LLMError` 各一条），REPL 不退出；Ctrl-C 干净中断。库内能力：工具并行执行、结果回填保序、读错路径自己改 `list_files`、会话按 id 续聊、`context.py` 按预算压历史、大输出落盘可读回 |
-| 测试 | 无 pytest 用例（3.21 定调：使用者用 CLI 手测，回归靠真实任务）；验证方式：纯逻辑文件用 `/tmp` 脚本贴真实输出，端到端用 `agentlab "..."` 真跑一条任务并贴输出 |
-| 代码规模 | 源码 5850 行 / 32 文件（core 984 / llm 812 / storage 760 / tools 1401 + builtin 976 / cli 909 / 包入口 7，含注释与 docstring） |
-| 运行环境 | WSL2 Ubuntu 24.04 · Python 3.14.4 · uv 0.13.9 · venv；**bubblewrap 0.11.1**（bwrap，M9 沙箱依赖，默认档位需要） |
-| 依赖状态 | 已安装（httpx / rich / jsonschema / python-dotenv / ruff / mypy / types-jsonschema；`fastapi` / `uvicorn` 已从 `pyproject.toml` 移除，venv 里尚存但不再被 import；`pytest` 仍在 dev extras 里，仓库暂无测试文件） |
+| 当前阶段 | M1–M11 和 M12 会话管理已完成。§8.5 已补 Shell 敏感路径遮挡、fetch 目标和重定向检查。[架构评审](architecture-review.md)的 A 阶段数据保护已完成，下一批为执行边界 |
+| 入口 | `agentlab` 或 `python -m agentlab.cli`，支持交互和单次任务。用 `-l`、`--resume [ID]`、`--fork [ID]`、`--archive`、`--unarchive`、`--delete` 管理会话 |
+| 工具 | 8 个内置工具（5 个文件工具、shell、fetch、save_memory），另可加载 stdio / HTTP MCP 工具。Shell 使用命令策略、按需确认与 bwrap。当前 `--sandbox read-only` 仅约束 Shell |
+| 提示词 | CLI 启动时组合通用指令、AGENTS.md、技能和记忆。每次任务重建客户端、工具注册表和 Agent。同一 REPL 的提示词尚未逐轮刷新 |
+| 存储 | 用户目录保存会话、运行用量和跨会话记忆。工作区保存大输出副本。详见[设计 §4.15](goal-and-design.md) |
+| 代码规模 | 基线 `0cc9045` 共 36 个 Python 文件、7261 行，含注释。按包统计见[评审 §5](architecture-review.md) |
+| 验证 | 现行 `ruff check` 和严格 mypy 均通过。评审采用临时工作区与模拟响应，未调用付费模型。功能交付仍按[协作约定](working-agreement.md)现场验证 |
+| 运行环境 | 项目要求 Python 3.11+。本轮使用 Python 3.14.4，Linux 默认 Shell 沙箱依赖 bubblewrap |
 
-一句话：**`agentlab` 现在能在终端里真干活了——`agentlab "把 README 前 3 行概括一下"` 它会自己调 `read_file`、回填结果、逐字打出回答，下一句话还接得上上一句。它也能跑命令：命令先过策略（allow / prompt / forbidden），该问的当场把完整命令摆到面前，放行后套 bwrap 沙箱（工作区外只读、断网）物理隔离；也能读网页和接口（fetch，只发 GET、不带凭据）；工作区 `.agentlab/mcp.toml` 里配的外部 MCP 服务（stdio / HTTP）会在每次 run 开始时自动连上、工具以 `mcp__` 前缀名进模型工具箱。项目里的 `AGENTS.md` 和 `.agentlab/skills/` 会自动进它的 system prompt。下一步：M12 会话管理（delete / archive）。**
+**当前使用提醒**　同一会话目录内 ID 全局唯一。归档的 ID 须先用 `--unarchive ID` 恢复。旧版本的同名冲突保留双方文件，可用 `--fork ID` 复制活动历史。只在可信项目中启用项目级 MCP。
 
 ---
 
@@ -31,7 +32,7 @@
 
 ```
 MyAgent/
-├── agentlab/               ← Python 包（31 文件 / 5352 行）
+├── agentlab/               ← Python 包（6 个子包）
 │   ├── __init__.py         ← ✅ 版本号 + 导出 Agent / AgentResult / StepLimitError
 │   ├── core/               ← L0–L4：数据契约与主循环
 │   │   ├── types.py        ← ✅ 数据契约（OpenAI 格式）
@@ -43,8 +44,8 @@ MyAgent/
 │   │   ├── base.py         ← ✅ 错误分类 + LLMClient 契约（含 stream_completion）
 │   │   └── openai_compat.py← ✅ OpenAI 兼容适配器（含 SSE 流式解析）
 │   ├── storage/            ← 落盘层
-│   │   ├── jsonl.py        ← ✅ JSONL 读写共用：坏行跳过（session / run_usage 复用）
-│   │   ├── session.py      ← ✅ 会话：一会话一 JSONL、只追加、坏行跳过
+│   │   ├── jsonl.py        ← ✅ JSONL 公共读写，记录校验由调用者负责
+│   │   ├── session.py      ← ✅ 会话追加、读回、归档、恢复、分叉及删除
 │   │   ├── run_usage.py    ← ✅ 运行账本：一次运行一行 + 汇总（原 ledger）
 │   │   └── output_archive.py ← ✅ 大输出存档：超长结果落盘、路径回填给模型（原 spill）
 │   ├── tools/              ← 工具层
@@ -56,9 +57,9 @@ MyAgent/
 │   │   ├── mcp_client.py   ← ✅ MCP 客户端：JSON-RPC 配对 + stdio/HTTP 双 transport（M10，3.30）
 │   │   ├── mcp_manager.py  ← ✅ MCP 编排层：配置读取 + required/optional + 工具适配（M10，3.31）
 │   │   └── builtin/        ← ✅ 内置工具
-│   │       ├── fs.py       ← ✅ 5 个文件工具（441 行，无权限层）
-│   │       ├── shell.py    ← ✅ 命令执行：策略→审批→沙箱（277 行）
-│   │       ├── fetch.py    ← ✅ GET 网页/接口，二进制拒收（249 行）
+│   │       ├── fs.py       ← ✅ 5 个文件工具（工作区路径约束）
+│   │       ├── shell.py    ← ✅ 命令执行：策略→按需审批→沙箱
+│   │       ├── fetch.py    ← ✅ GET 网页/接口，目标检查与二进制拒收
 │   │       └── memory.py   ← ✅ 跨会话记忆写路径：save_memory 工具
 │   ├── assembly/           ← ✅ 装配层（2026-12-11 从 cli/ 分出）
 │   │   ├── assemble.py     ← ✅ 装配：每 run 重建客户端/注册表/Agent
@@ -66,12 +67,13 @@ MyAgent/
 │   │   └── memory.py       ← ✅ 跨会话记忆读路径：load + format
 │   └── cli/                ← 终端客户端（原 cli.py 拆包）
 │       ├── __init__.py     ← ✅ 入口：参数解析 / .env / system prompt 四段拼装
-│       ├── __main__.py     ← ✅ `python -m agentlab`
+│       ├── __main__.py     ← ✅ `python -m agentlab.cli`
 │       ├── repl.py         ← ✅ REPL 交互循环 + 一轮 run
 │       └── render.py       ← ✅ 渲染：打字机 / 账 / 会话与策略列表 + 审批交互
 ├── docs/
 │   ├── goal-and-design.md  ← 目标与实现方式
 │   ├── working-agreement.md← 协作约定（怎么写、怎么讲）
+│   ├── architecture-review.md ← 架构评审、实测证据、改进顺序
 │   └── progress.md         ← 本文档
 ├── README.md
 ├── .env.example            ← 配置模板（`.env` 是本地真实配置，不入库）
@@ -1390,22 +1392,60 @@ shell.py 执行前先查策略：`forbidden` 直接拒（带原因）、`allow` 
 | M9 | sandbox（OS 级隔离） | ✅ 2026-12-07：bwrap 三档（read-only / workspace-write / danger-full-access）（3.28）；已知缺陷记 8.5，M10–M12 后统一迭代 |
 | M10 | 可扩展：skills + MCP | ✅ 2026-12-09：skills 3.29、客户端 3.30（mcp_client.py）、编排层 + CLI 接线 3.31（mcp_manager.py：required/optional、mcp__ 前缀、`.agentlab/mcp.toml`） |
 | M11 | 跨会话记忆 | ✅ 2026-12-11：读注入（`assembly/memory.py`）+ `save_memory` 写落盘（`tools/builtin/memory.py`，`b7246ee`）。原「程序化接口」（exec --json / SDK）按 12-10 定调搁置 |
-| M12 | 会话 + 生态 | 🔨 delete / archive / unarchive / fork / `-l` 标题 / `--resume <ID>` 已落地（对齐 codex）；slash commands 扩充搁置（2026-12-14 定调不做，缺哪个加哪个）；多 agent 搁置 |
+| M12 | 会话管理 | ✅ delete / archive / unarchive / fork / `-l` 标题 / `--resume <ID>` 已落地（对齐 codex）；slash commands 扩充搁置（2026-12-14 定调不做，缺哪个加哪个）；多 agent 搁置 |
 
 ---
 
-## 5. 下一步：M12 会话管理（delete / archive 起步）
+## 5. 下一步建议与进度
 
-已完成：M1–M10 + M11 跨会话记忆（2026-12-11）。「程序化接口」（原 M11：`exec --json` / JSONL / SDK）按使用者 12-10 定调搁置——保持「人用 CLI」定位；多 agent 同样搁置（讲解后判断「有点重」）。
+2026-12-15 完成基线评审。下表对应[优化方案 §7](architecture-review.md)，供逐项实施时更新。批次名称仅用于安排顺序，未新增产品里程碑。
 
-1. **M12 会话管理（已完成）**：delete / archive / unarchive / fork / `-l` 标题 / `--resume <ID>`（对齐 codex `session_archive_commands.rs` 与 `codex fork`）；slash commands 扩充搁置（2026-12-14 用户判断无价值，必要时单点加）。
-2. **8.5 已知缺陷统一迭代**：deny_read_paths 已做（2026-12-15）；fetch network policy 已做（2026-12-15）；联网 opt-in、seccomp/landlock 偏重，继续压后。
-3. **shell 待补**（遗留）：后台任务（`&` 与 `wait`）、危险模式清单随实际使用再补。
+| 批次 | 工作 | 状态 |
+|---|---|---|
+| 评审 | 目录依赖、模型协议、工具、持久化、命名与开发规范，留存 13 组复现场景 | 已完成 |
+| A | 会话 ID 全局唯一，防止同批编辑丢失，限制存档清理范围 | 2026-12-16 完成，验证见下文 |
+| B | 校验模型结束条件、取消尚未发送的 MCP 请求、明确配置授权并回收资源 | 待实施 |
+| C | 对齐退出状态、用量、失败记录与损坏历史恢复 | 待实施 |
+| D | 逐请求预算、逐任务刷新记忆、大输出读回与文件读取限制 | 待实施 |
+| E | 精简 CLI 和导入依赖，统一接口、命名与格式 | 待实施 |
 
-工具侧遗留口子（现在已经真会执行，风险从"潜在"变"现实"）：
+### 5.1 A 阶段实测（2026-12-15 至 2026-12-16）
 
-- `execute_all` 是 `gather` 全并发、无上限（3.11 已记录）。单轮工具数量大时加信号量。
-- `write_file` 非原子写（3.12 已记录）。默认工作区是 `Path.cwd()`，先只在可信目录跑。
+**P0-1 · 会话数据保护**　[SessionStore](../agentlab/storage/session.py) 对创建、追加、归档、恢复、分叉、删除使用同一把 Linux 目录锁，模型请求期间不持锁。活动和归档会话共享 ID，保存时复查打开时的文件版本。版本只在内存中保存，无须迁移 JSONL。[CLI](../agentlab/cli/repl.py) 在请求模型前处理已知冲突。
+
+- 12 月 16 日统一 ID 判断。直接调用 `store.open("demo")` 或通过 `--session demo`、`--resume demo`、`--fork demo` 使用已归档 ID，都会提示先 `--unarchive demo`。CLI 退出 2，没有发起模型请求。空 ID 会被拒绝，`--resume` 不会新建空历史。同秒生成时，若原名和 `-2` 分别被两区占用，下一候选为 `-3`。
+- 旧版本两区同名时，原先归档退出 0 并覆盖旧历史。现在归档、恢复、续聊和删除（包括 `--yes`）均退出 2，列表提示冲突。显式 `--fork demo` 退出 0，副本与活动历史逐字节相同，两份原文件均未改变。正常归档、恢复、分叉和两区各自的删除均通过，删除后可重新使用 ID。
+- 4 个独立进程竞争首次保存，1 个创建成功，3 个明确报告冲突。旧句柄追加、向已有 ID 分叉均被拒绝，模拟复制中断未留残片。锁仅协调共用本地目录且遵循同一加锁约定的进程。新会话仍在首次保存时建文件，同时选中同一空闲 ID 的终端可能在保存时才收到冲突。
+
+**P0-2 · 同批读写顺序**　[工具契约](../agentlab/tools/base.py) 默认串行。[注册表](../agentlab/tools/registry.py) 最多并行 4 个连续的只读调用，当前只有 read_file、list_files、grep 声明可并行。模拟快慢不同的 9 次读取，峰值 4，所有调用 ID 与返回顺序一致。读、编辑、编辑、读依次看到 `left right` 和 `LEFT RIGHT`。
+
+[文件工具](../agentlab/tools/builtin/fs.py) 在目标目录内写临时副本。新建采用排他发布，已有文件核对版本后原子替换。模拟替换失败、外部修改和取消，未发布错误内容，普通权限位 0751 保持不变，临时副本已清理。检查与替换间仍有极短窗口，不能保证任意外部编辑器的并发写安全。原子替换会改变 inode，不保证保留其他硬链接关系、ACL 或扩展属性。
+
+在临时 HOME 和工作区运行真实 CLI，输入文件为 `left right`。沙箱内第一次调用超时，隔离样本在沙箱外复测通过。
+
+```text
+$ agentlab -C <临时工作区> --session phase-a --max-steps 5 "只操作 example.txt。请在同一轮并列调用两次 edit_file，分别把 left 改为 LEFT、right 改为 RIGHT。再用 read_file 验证，只回复最终文件内容。不要调用其他工具。"
+· 第 1 步
+  ↳ edit_file {"path": "example.txt", "old_text": "left", "new_text": "LEFT"}
+  ↳ edit_file {"path": "example.txt", "old_text": "right", "new_text": "RIGHT"}
+    ✓ edit_file · 39 字符
+    ✓ edit_file · 39 字符
+· 第 2 步
+  ↳ read_file {"path": "example.txt"}
+    ✓ read_file · 39 字符
+· 第 3 步
+LEFT RIGHT
+
+3 步 · in 6942 / out 345 · 缓存 4480 · 2443ms · deepseek-flash
+```
+
+另行检查磁盘内容为 `LEFT RIGHT` 加换行，且会话文件已生成。
+
+**P1-7 · 输出副本清理范围**　[OutputArchive](../agentlab/storage/output_archive.py) 只在工作区真实子目录中清理超过 7 天、文件名格式及内容摘要相符的普通文件。验证过期副本已删除，复用副本刷新保留期，`notes.md`、近似命名文件、手工修改的副本、符号链接及其目标均保留。旧格式没有独立的归属记录，文件名与 8 位摘要是兼容旧副本的判据。路径回填属于 D 阶段。
+
+12 月 16 日复核通过 `ruff check agentlab` 和严格 mypy（36 个源文件）。本地文件工具异步脚本在沙箱内超时，同一脚本在沙箱外的临时目录复测通过。下一项建议从 P0-3 的最后一步和被截断响应入手，验证不启动无法完成的工具调用。
+
+原有取舍继续有效。程序化接口、多 Agent、批量扩充交互命令、Shell 受控联网和 seccomp/landlock 暂缓。后台任务仍为待评估需求。
 
 ### M1 验收清单（8 项全部有真实证据）
 
@@ -1508,6 +1548,8 @@ M2 进展：`tools/base.py` ✅（3.6）→ `registry.py` ✅（3.11）→ `buil
 | 2026-12-14 | **fork：复制会话开新枝（本提交）**：对齐 codex `codex fork <SESSION_ID>`（新 id、历史完整复制、之后两边各自追加互不影响；源只认**活动**会话，归档的先 `--unarchive`）。存储层 `SessionStore.fork_session(source, new)` 用 `shutil.copyfile` 字节级复制——不解析不裁剪，坏行/未知 type/原始 ts 原样保留，逐字节相同；`copyfile` 不带 mtime，fork 出的会话在 `-l` 自然排最前。CLI `--fork [ID]` 与 `--resume` 同构（不带值 fork 最近，对应 codex `--last`；agentlab 无 picker，"选一个"由 `-l` + 带 ID 承担），fork 后直接进新会话继续；`--fork` 与 `--resume/--session`、`-l`、`--stats`、会话管理三兄弟互斥。与 codex 的刻意差异记在 docstring：codex 支持按 turn 裁剪 fork（`last_turn_id`/`before_turn_id`），agentlab 文件模型没有 turn 边界，不做。验证：/tmp/test_fork.sh 6 组全过（fork 指定 / 新文件逐字节相同 / -l 排最前且标题随源 / 不带值 fork 最近 / 不存在 id、归档 id、互斥三错误路径 / 追加后两边独立：fork 会话 17 条、源 5 条不变）；ruff + mypy 全绿 |
 | 2026-12-15 | **fetch network policy：只放行公网地址（8.5 之二，本提交）**：fetch 是不审批工具，模型能把任意 URL 打向 localhost / 内网 / 云 metadata（SSRF 风险）。`fetch.py` 加第二道边界（`_reject_internal_hostname` + 重定向钩子 `_reject_internal_hop`）：字面 IP 直接判网段，域名先解析、任何一条记录在内网就拒（保守：宁可误伤）；网段写死成 `_BLOCKED_IPV4_NETWORKS` / `_BLOCKED_IPV6_NETWORKS` 两张常量表（不用 `is_private` 属性——语义随 Python 版本变过，安全边界不依赖解释器版本）；v4 拦 loopback/RFC1918/CGNAT(100.64)/link-local/0.0.0.0，v6 拦 ::1/::/ULA(fc00::/7)/fe80::/10/::ffff:0:0/96（v4-mapped 能当 v4 用，不拦就绕过）。重定向兜底用 httpx `event_hooks` request 钩子：0.28 对每一跳都 await 钩子（实测 3 跳 3 次调用），钩子里抛 ToolError 即中止该跳；钩子必须 async（AsyncClient 无条件 await，同步钩子 TypeError——实测踩到）。与 codex 的刻意差异：codex NetworkPolicy 是白名单模型（Restricted=精确域名 https 白名单）且默认 Unrestricted（企业托管），agentlab 无 config 体系，做内建**黑名单**默认全拦内网，管住「明显的、无心的」内网访问；DNS rebinding 不防（解析后建连前可能换解析结果，要自建 transport 钉死 IP，超出 8.5 目标），写进 docstring。验证：/tmp/test_fetch_network_policy.py 20 项全过（15 种内网写法含 `127.1`/`2130706433` inet_aton 简写、`::ffff:127.0.0.1` 变体 / 公网域名放行 / 钩子直调 / 本地服务器端到端拦截 / example.com 公网回归）；入口真实跑一条（模型 fetch 127.0.0.1:8000 被拦，读懂消息后主动解释并建议改 shell curl 且声明需确认）；ruff + mypy 全绿 |
 | 2026-12-15 | **deny_read：沙箱挡读敏感路径（8.5 之一，本提交）**：`--ro-bind / /` 只挡写不挡读，沙箱内命令能 `cat ~/.ssh/id_rsa` 读走秘密。`sandbox.py` 加 `DEFAULT_DENY_READ_PATHS`（`.ssh`/`.aws`/`.gnupg`/`.netrc`/`.git-credentials`/`.docker/config.json`），两档沙箱都生效：目录用 `--perms 000 --tmpfs + --remount-ro` 盖空（对齐 codex `append_existing_unreadable_path_args`），文件用 `--ro-bind-data /dev/null fd`（实测 bind /dev/null 设备节点在 user namespace 里 open 报 Permission denied、tmpfs 挂文件路径会把文件变目录，bind-data 是 codex 同款）；掩码排在 workspace bind 之后（bwrap 后挂优先，home 启动时秘密不被 bind 带回来）；不存在的路径跳过、workspace 自身防御。接口升级：`build_sandbox_argv` 返回 `(argv, bind_data_fds)`，shell `_execute` spawn 时 `pass_fds` 传递、finally 关闭父进程侧 fd。与 codex 的刻意差异：codex 清单来自 config 层支持 glob，agentlab 无 config 体系做内建默认。验证：/tmp/test_deny_read.sh 7 组（home 启动时 id_rsa Permission denied / /tmp workspace 同挡 / .netrc 读 0 字节 / 不存在跳过 / 普通命令+工作区可写回归 / read-only 写拒+挡读 / danger 裸跑）；真实端到端跑通（模型拒 cat 私钥是安全意识、`ls ~/.ssh` 被 command_policy 默认问人档拦住——policy 问询层 + 沙箱物理层两层关系照常）；ruff + mypy 全绿 |
+| 2026-12-15 | **架构评审 v1**　基于 `0cc9045` 完成离线复现、代码审查和[分批优化方案](architecture-review.md)，同步状态快照。未改运行代码 |
+| 2026-12-15 | **A 阶段数据保护**　完成 P0-1、P0-2 和 P1-7 的清理范围，真实 CLI 输出和限制见 §5.1 |
 
 ### 2026-11-18 的两条调整
 
@@ -1528,20 +1570,20 @@ M2 进展：`tools/base.py` ✅（3.6）→ `registry.py` ✅（3.11）→ `buil
 
 ## 7. 已知问题
 
+新增风险、触发条件及验收方式见[评审 §2–4、§8](architecture-review.md)。同名归档和同批编辑已在 A 阶段处理。下一批优先关注最后一步仍执行工具、MCP 排队超时后补发，以及项目配置的信任边界。
+
 | 问题 | 影响 | 处理 |
 |---|---|---|
 | 没有自动化测试 | 重构时缺回归保护，改坏不会立刻报警 | 刻意如此（3.21 定调：使用者用 CLI 手测）；当前每步都现场跑真实请求验证 |
 | 会话无鉴权 | 知道 `session_id` 就能接上别人的对话 | 单机自用可接受；对外开放前必须加身份校验 |
 | **fs 工具能读到 `.env` 里的凭据** | `read_file .env` / `grep` 无权限层（3.14 撤掉后不设防），真 key 会进 prompt、进日志 | shell 已被「策略 + 审批 + 沙箱」管住，但 fs 工具仍是「路径收敛，不含权限」；别在有真凭据的目录里跑，或先用 `.env` 外的方式注入。会话文件已落盘到 `~/.agentlab/sessions/`（工作区外），旧表里「grep log/ 读到别的会话」的路径已断 |
-| **fetch 能访问内网** | 模型可以 GET `http://127.0.0.1:8080/admin`、`http://192.168.x.x/` 这类只在本机/局域网可达的管理面——不审批，也不受工作区限制 | 单机自用可接受；network policy（域名/网段限制）列入 8.5 统一迭代 |
 | **沙箱断网一刀切，无 opt-in 通道** | 联网命令「弹了审批也必失败」，没有受控网络通道 | 8.5 统一迭代：managed network（受控代理按需放行） |
-| **沙箱不挡「读」敏感路径** | `--ro-bind / /` 只挡写不挡读，沙箱内命令能读 `~/.ssh`、`~/.aws`、`/etc/passwd` | 8.5 统一迭代：deny_read_paths（`~/.ssh`、`~/.aws`、密钥目录） |
 | **沙箱未做 seccomp / landlock** | 只有 bwrap（mount + user + network namespace），无 syscall 过滤 | 8.5 统一迭代：seccomp + landlock 纵深防御 |
 | 每次验证都花一次真实调用 | 调试时频繁重启会累积费用 | 已确认接受；请求都极短，成本以分计 |
 | Python 3.14 较新 | 个别第三方库可能没有适配 | 目前依赖均正常 |
 | 开发机文件工具异常 | DSH 的文件编辑工具无法覆盖 WSL 路径下的已有文件，只能用脚本改写 | 环境问题，与项目无关；不影响 GitHub 上传 |
 
-已解决（历史行，保留备查）：会话不持久（3.18/3.19 落盘 + `--resume`）、回答不是逐字出现的（M7 流式）、工具结果撑爆上下文（`context.py` 压缩 + 大输出落盘 3.24）。
+已解决（历史行，保留备查）：会话不持久（3.18/3.19 落盘 + `--resume`）、回答不是逐字出现的（M7 流式）、大输出存档（3.24）。单次任务内部仍可能超预算，路径提示也可能丢失，见评审 P1-3、P1-7。Shell 已遮挡部分家目录敏感路径，fetch 已加入目标和重定向检查，范围限制见 P1-9。
 
 ---
 

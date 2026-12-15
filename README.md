@@ -2,7 +2,9 @@
 
 > 不用任何 agent 框架，从空目录开始、逐文件手写的生产级 agent。
 
-**状态：早期开发中（M5 已完成，进入 M6）。`agentlab` 命令已经能用：进 REPL 或带一句话跑一次，模型要工具就并行执行、结果回填、再问一轮直到给出最终回答，下一句话还接得上上一句。执行期间边跑边说：第几步、要调什么工具、成了没有（`on_event`）。`shell` 已可用，但每条命令执行前都会把完整命令摆到你面前问 y/N（3.16）；`fetch` 能只读抓网页（3.17）。**
+**开发中，已完成 M12 会话管理。** `agentlab` 支持交互和单次任务，能流式回答、调用内置及 MCP 工具、保存并恢复会话。已完成 A 阶段数据保护改进，见[架构评审与优化方案](docs/architecture-review.md)。
+
+> 在可信工作区使用。Shell 命令根据策略放行、询问或拒绝，默认使用 Linux bubblewrap 沙箱。`--sandbox read-only` 只限制 Shell，文件工具仍可写入。同一会话目录内，活动和归档会话的 ID 全局唯一。
 
 ---
 
@@ -24,50 +26,43 @@ $ agentlab "把 ~/Downloads 里这个月的发票合并成一个 PDF，金额汇
   ↳ 3 张金额对不上 → 报告给你，不猜
 ```
 
-它是**本地单用户**的工具，不是服务：一个进程一个 REPL，会话与 agent 分层（会话跨 run 累积，agent 每次任务重建），危险动作当场问你。这个前提决定了安全模型（能审的命令就不用写死的黑名单），所以形态不是口味问题。
+它面向**本地单用户**。同一个终端可以连续执行多次任务，每次重建 Agent，历史由会话层保存。需要人工审批的 Shell 命令会在终端展示并等你确认。
 
 ## 为什么再造一个
 
 现成的 agent 框架很多。这个项目的重点不是功能更强，而是**每一行都看得懂**：
 
 - **不依赖任何 agent 框架**（LangChain / LlamaIndex / LangGraph / AutoGen 一律不用）
-- **没有黑盒**：prompt 拼装、工具调用解析、上下文压缩、权限校验、失败重试，全部自己写
+- **没有黑盒**：prompt 拼装、工具调用解析、上下文压缩、权限校验、错误分类，全部自己写
 - **每个文件都能单独跑通、单独验证**，不是一次性生成一大堆然后祈祷它能跑
 
 ## 架构
 
-依赖方向严格向下，下层不知道上层存在。
+一次任务从终端入口进入，装配层创建运行所需的客户端和工具，主循环负责决定下一步。
 
-```
-┌────────────────────────────────────────────────┐
-│cli.py   REPL · 流式渲染 · 审批交互             │
-├────────────────────────────────────────────────┤
-│agent.py  调模型 → 执行工具 → 回填 → 再循环     │
-├────────────────────────────────────────────────┤
-│context.py  历史与压缩  session.py  会话        │
-├────────────────────────────────────────────────┤
-│llm/     模型适配器     tools/  注册表与工具    │
-├────────────────────────────────────────────────┤
-│types.py  数据契约      events.py  事件流       │
-└────────────────────────────────────────────────┘
+```text
+cli/                  参数、交互、审批、流式渲染和保存本轮结果
+  └─ assembly/        构建客户端、注册工具、创建 Agent
+       └─ core/agent.py
+            ├─ core/context.py   进入任务时压缩历史
+            ├─ llm/              请求模型、解析流式响应
+            └─ tools/            校验参数、执行工具、按序返回结果
+
+core/types.py 与 core/events.py 分别定义消息和过程事件
+storage/ 保存会话、运行用量和大输出副本
 ```
 
 ## 进度
 
-| 阶段 | 内容 | 状态 |
-|---|---|---|
-| M1 | 数据契约、模型客户端 | ✅ 真实请求验证通过 |
-| M2 | 工具系统 + 文件工具 | ✅ 5 个文件工具 + 注册表（六道守门） |
-| M3 | 主循环 | ✅ `agent.py`，多步工具调用已闭环 |
-| M4 | 会话、上下文压缩、CLI、事件流 | ✅ `session.py`、`context.py`、`cli.py`、`events.py`（边跑边说）；权限层做完又撤了，见 [3.14](docs/progress.md) |
-| M5 | 泛化：`shell` + `fetch` | ✅ `shell`+审批（3.16）、`fetch`（3.17）；多根授权工作区（`--allow`）实现后判定不划算、已回滚，见 [变更记录](docs/progress.md) |
-| M6 | 会话落盘与 `--resume`、测试、可观测性 | 🟨 落盘层（JSONL，一会话一文件）+ CLI 接线（`--resume` / `--session` / `:sessions`）完成，测试与可观测性待做 |
+| 阶段 | 已实现的能力 |
+|---|---|
+| M1–M3 | 数据契约、OpenAI 兼容客户端、工具注册表、文件工具和主循环 |
+| M4–M6 | CLI、上下文压缩、Shell、fetch、会话落盘、用量汇总与输出存档 |
+| M7–M9 | 流式输出、项目指令、命令审批规则与 bwrap 沙箱 |
+| M10–M11 | Skills、MCP 与跨会话记忆 |
+| M12 | 会话标题、指定 ID 恢复、分叉、归档、恢复归档和删除 |
 
-已完成：`types.py`（数据契约，OpenAI 格式）、`llm/`（错误分类 + OpenAI 兼容适配器）、
-`tools/`（工具协议、注册表、`workspace.py`、5 个文件工具 + `shell` + `fetch`）、
-`agent.py`（agent 主循环）、`session.py`（会话存储）、`context.py`（上下文预算）、
-`events.py`（过程事件）、`cli.py`（终端客户端）。
-详见 [docs/progress.md](docs/progress.md)。
+2026-12-15 已加入部分敏感路径遮挡和 fetch 目标检查。[当前进展](docs/progress.md)记录已交付能力和待实施的修复。
 
 ## 快速开始
 
@@ -82,12 +77,18 @@ pip install -e ".[dev]"
 cp .env.example .env      # 填入 AGENTLAB_API_KEY
 ```
 
-装好后 `agentlab` 就在 PATH 里：
+默认 Shell 沙箱需要 Linux 上的 `bubblewrap`（`bwrap`）。缺少时会拒绝沙箱命令。
+
+激活虚拟环境后可直接运行 `agentlab`。
 
 ```bash
 agentlab                                    # 交互模式：历史落盘，下次 --resume 接上
 agentlab --resume                           # 接着最近一个会话聊
-agentlab --session demo "重构 fs.py"          # 用指定 id 的会话（没有就用这个 id 新建）
+agentlab --resume demo                       # 恢复已有的活动会话
+agentlab --fork demo                         # 复制活动历史，以新 ID 继续
+agentlab --archive demo                      # 归档，保留原 ID
+agentlab --unarchive demo                    # 恢复归档后再续聊
+agentlab --session demo "重构 fs.py"          # 接上活动会话；两区都没有该 ID 时新建
 agentlab --list-sessions                    # 只列已有会话（id、条数、更新时间），列完退出
 agentlab --stats                            # 打印运行账本汇总（次数 / 步数 / token / 缓存命中率）
 agentlab --stats --session 20261201-212443  # 只看一个会话的账
@@ -107,11 +108,15 @@ README.md 前 3 行是：# MyAgent、空行，以及一句引用语……
 ```
 
 交互里 `:help` 看命令、`:sessions` 列已有会话、`:reset` 换一个新会话（旧的留在磁盘）、`:q` 退出、Ctrl-C 只中断当前任务。会话文件在 `~/.agentlab/sessions/{id}.jsonl`，`AGENTLAB_SESSIONS` 可改目录。
+
+**会话 ID** 在所有共用该目录的工作区和终端间共享。归档后不能用同一 ID 新建会话，先执行 `agentlab --unarchive ID`。删除会话会释放 ID，独立保存的用量记录仍按原 ID 统计。若旧版在两区留下同名历史，程序保留两份并拒绝删除或覆盖。可用 `agentlab --fork ID` 把活动历史复制到新 ID，原文件不变。
+
 stdout 只有回答、轨迹、一行汇总；日志（`[loop]` / `[think]`）走 stderr。
 
 ## 文档
 
-- [目标与实现方式](docs/goal-and-design.md) —— 定位、架构、10 条设计决策、里程碑
+- [目标与实现方式](docs/goal-and-design.md) —— 定位、架构、设计决策、里程碑
+- [架构评审与优化方案](docs/architecture-review.md) —— 复现记录、风险排序、分阶段改进与验收条件
 - [当前进展](docs/progress.md) —— 到哪一步了、下一步做什么、变更记录
 - [协作约定](docs/working-agreement.md) —— 怎么讲新生成的文件、怎么控复杂度、提交规范
 
