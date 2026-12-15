@@ -1390,7 +1390,7 @@ shell.py 执行前先查策略：`forbidden` 直接拒（带原因）、`allow` 
 | M9 | sandbox（OS 级隔离） | ✅ 2026-12-07：bwrap 三档（read-only / workspace-write / danger-full-access）（3.28）；已知缺陷记 8.5，M10–M12 后统一迭代 |
 | M10 | 可扩展：skills + MCP | ✅ 2026-12-09：skills 3.29、客户端 3.30（mcp_client.py）、编排层 + CLI 接线 3.31（mcp_manager.py：required/optional、mcp__ 前缀、`.agentlab/mcp.toml`） |
 | M11 | 跨会话记忆 | ✅ 2026-12-11：读注入（`assembly/memory.py`）+ `save_memory` 写落盘（`tools/builtin/memory.py`，`b7246ee`）。原「程序化接口」（exec --json / SDK）按 12-10 定调搁置 |
-| M12 | 会话 + 生态 | 🔨 delete / archive / unarchive / fork / `-l` 标题 / `--resume <ID>` 已落地（对齐 codex）；slash commands 扩充排队；多 agent 搁置 |
+| M12 | 会话 + 生态 | 🔨 delete / archive / unarchive / fork / `-l` 标题 / `--resume <ID>` 已落地（对齐 codex）；slash commands 扩充搁置（2026-12-14 定调不做，缺哪个加哪个）；多 agent 搁置 |
 
 ---
 
@@ -1398,7 +1398,7 @@ shell.py 执行前先查策略：`forbidden` 直接拒（带原因）、`allow` 
 
 已完成：M1–M10 + M11 跨会话记忆（2026-12-11）。「程序化接口」（原 M11：`exec --json` / JSONL / SDK）按使用者 12-10 定调搁置——保持「人用 CLI」定位；多 agent 同样搁置（讲解后判断「有点重」）。
 
-1. **M12 会话管理（进行中）**：delete / archive / unarchive（对齐 codex `session_archive_commands.rs`：archive 只找活动会话、delete 找活动+归档、unarchive 只找归档、delete 默认交互确认）；fork / slash commands 扩充排队。
+1. **M12 会话管理（已完成）**：delete / archive / unarchive / fork / `-l` 标题 / `--resume <ID>`（对齐 codex `session_archive_commands.rs` 与 `codex fork`）；slash commands 扩充搁置（2026-12-14 用户判断无价值，必要时单点加）。
 2. **8.5 已知缺陷统一迭代**：deny_read_paths + fetch network policy 先行（两个轻量高价值）；联网 opt-in、seccomp/landlock 偏重，继续压后。
 3. **shell 待补**（遗留）：后台任务（`&` 与 `wait`）、危险模式清单随实际使用再补。
 

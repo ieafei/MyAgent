@@ -457,7 +457,7 @@ agent 每轮对话都从零开始，用户的持久偏好与踩过的坑每次�
 | 缺口 | 说明 |
 |---|---|
 | 会话管理 | fork / archive / delete / queue |
-| slash commands 扩充 | 目前只有 :q / :reset / :sessions / :help |
+| slash commands 扩充 | 目前只有 :q / :reset / :sessions / :help（2026-12-14 定调：不做扩充，缺哪个加哪个） |
 | 多 agent / 子 agent | spawn_agent + message board |
 | plugins / hooks / config 体系 | 生态化 |
 
@@ -476,7 +476,7 @@ agent 每轮对话都从零开始，用户的持久偏好与踩过的坑每次�
 | **M9 sandbox ✅** | bwrap 三档（read-only / workspace-write / danger-full-access） | 已落地；联网 opt-in 未做（见 8.5） |
 | **M10 可扩展（skills / MCP）✅** | skills（.agentlab/skills + 三级披露）+ MCP（mcp.toml / mcp__ 前缀 / required/optional） | 工具与知识可扩展 |
 | **M11 跨会话记忆 ✅** | 读：启动时注入 `~/.agentlab/memories/MEMORY.md`；写：`save_memory` 工具落盘 | 跨 run 记得住事 |
-| **M12 会话 + 生态（进行中）** | delete / archive / fork / slash commands 扩充；多 agent、插件留待 | 完整的 Codex 形态 |
+| **M12 会话 + 生态（进行中）** | delete / archive / fork / `-l` 标题 / `--resume <ID>` 已落地；slash commands（2026-12-14 定调不做）、多 agent、插件留待 | 完整的 Codex 形态 |
 
 ### 8.5 已实现功能的已知缺陷（后续统一迭代）
 
