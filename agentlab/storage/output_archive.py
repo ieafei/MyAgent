@@ -24,7 +24,9 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import re
+import stat
 import time
 from pathlib import Path
 
@@ -41,6 +43,9 @@ _UNSAFE = re.compile(r"[^A-Za-z0-9_.-]+")
 """文件名里只留这些：工具名本来都是 ASCII，正则只是不信任传入值。"""
 
 
+_ARCHIVE_FILENAME = re.compile(r"[A-Za-z0-9_.-]+-([0-9a-f]{8})\.txt")
+
+
 class OutputArchive:
     """把一段文本写到工作区里，返回它的相对路径。"""
 
@@ -48,6 +53,14 @@ class OutputArchive:
         self.root = Path(root).expanduser().resolve()
         self.directory = self.root / directory
         self._prune_expired()  # 每次 run 开头清一次（assemble 每 run 都新建实例）
+
+    def _is_safe_directory(self) -> bool:
+        """只在工作区的真实子目录操作，拒绝含链接或回退到上级的存档路径。"""
+        return (
+            self.directory != self.root
+            and self.directory.is_relative_to(self.root)
+            and self.directory.resolve() == self.directory
+        )
 
     def write(self, text: str, *, label: str = "output") -> str | None:
         """写一份副本，返回相对工作区的路径；写不进去返回 `None`。
@@ -57,36 +70,63 @@ class OutputArchive:
         "任务还能不能继续"，而不是"副本有没有落成"。
         """
         path = self.directory / self._name(text, label)
-        if path.exists():
-            # 落盘前先看目标名在不在：名字就是内容哈希，在就说明这份内容已经写过，
-            # 直接复用（模型把同一个文件再读一遍时会走到这里，不重写）。
-            return path.relative_to(self.root).as_posix()
         try:
+            if not self._is_safe_directory():
+                return None
             self.directory.mkdir(parents=True, exist_ok=True)
-            path.write_text(text, encoding="utf-8")
-        except OSError as error:
+            try:
+                with path.open("x", encoding="utf-8") as archive_file:
+                    archive_file.write(text)
+            except FileExistsError:
+                # 同名也可能是被编辑过的副本。只复用内容一致的普通文件，并刷新保留期。
+                metadata = path.lstat()
+                content = text.encode("utf-8")
+                if (
+                    not stat.S_ISREG(metadata.st_mode)
+                    or metadata.st_size != len(content)
+                    or path.read_bytes() != content
+                ):
+                    return None
+                os.utime(path, follow_symlinks=False)
+        except (OSError, RuntimeError) as error:
             log.warning("[output_archive] 副本写入失败（%s）：%s", path, error)
             return None
         return path.relative_to(self.root).as_posix()
 
     def _prune_expired(self) -> None:
-        """删掉 mtime 超过 ARCHIVE_MAX_AGE_DAYS 天的旧副本。
-
-        按 mtime 过滤天然安全：删的都是老文件，绝不会删到当前 run 刚写的。
-        清理失败只警告不中断——读不回旧副本的损失，远小于任务停下来。
-        """
-        if not self.directory.is_dir():
+        """只清理过期且内容仍与文件名哈希匹配的副本。用户修改过的文件留在原处。"""
+        try:
+            if not self._is_safe_directory() or not self.directory.is_dir():
+                return
+            candidates = list(self.directory.iterdir())
+        except (OSError, RuntimeError) as exc:
+            log.warning("[output_archive] 无法检查存档目录：%s", exc)
             return
         deadline = time.time() - ARCHIVE_MAX_AGE_DAYS * 86400
-        for path in self.directory.iterdir():
+        for path in candidates:
+            match = _ARCHIVE_FILENAME.fullmatch(path.name)
+            if match is None:
+                continue
             try:
-                if path.is_file() and path.stat().st_mtime < deadline:
+                metadata = path.lstat()
+                if not stat.S_ISREG(metadata.st_mode) or metadata.st_mtime >= deadline:
+                    continue
+                with path.open("rb") as archive_file:
+                    digest = hashlib.file_digest(archive_file, "sha1").hexdigest()[:8]
+                # 核对期间被替换或重新引用的文件，留待下次再判断。
+                current = path.lstat()
+                if (
+                    digest == match.group(1)
+                    and os.path.samestat(metadata, current)
+                    and metadata.st_ctime_ns == current.st_ctime_ns
+                    and current.st_mtime < deadline
+                ):
                     path.unlink()
             except OSError as exc:
                 log.warning("[output_archive] 清理 %s 失败：%s", path, exc)
 
     def _name(self, text: str, label: str) -> str:
-        """`<工具名>-<内容哈希前 8 位>.txt`：可读、稳定、不会撞车。"""
+        """`<工具名>-<内容哈希前 8 位>.txt`：复用时另行确认内容。"""
         digest = hashlib.sha1(text.encode("utf-8")).hexdigest()[:8]
         safe_label = _UNSAFE.sub("-", label).strip("-") or "output"
         return f"{safe_label}-{digest}.txt"
