@@ -100,6 +100,9 @@ class Tool(ABC):
     description: str = ""
     parameters: dict[str, object] = {}
 
+    can_run_in_parallel: bool = False
+    """只有明确声明可并行的只读工具才能一起执行。新工具和外部工具默认串行。"""
+
     tool_timeout_s: float = 30.0
     """registry 包住这次调用的上限（秒），工具可覆写。
 

@@ -45,6 +45,8 @@ from agentlab.tools.base import (
 
 log = logging.getLogger("agentlab.tools")
 
+_MAX_PARALLEL_CALLS = 4
+
 _TRUNCATED_HINT = (
     "\n\n[结果已截断] 原文 {total} 字符，这里只保留了头尾共 {kept} 字符。"
     "请改用该工具的分页参数（例如 read_file 的 offset / limit、grep 的匹配上限）"
@@ -132,14 +134,28 @@ class ToolRegistry:
         return (await self._run(call.name, call.arguments)).to_block(call.id)
 
     async def execute_all(self, calls: Sequence[ToolCallBlock]) -> tuple[ToolResultBlock, ...]:
-        """并行执行同一轮里的多个调用。
+        """连续的只读调用分批并行。写入前等待读完，写入后才开始下一批。"""
+        results: list[ToolResultBlock] = []
+        parallel_calls: list[ToolCallBlock] = []
 
-        OpenAI 允许一条 assistant 消息带多个 tool_calls，串行跑等于把延迟相加。
-        返回顺序与传入顺序一致（asyncio.gather 保序），配对仍靠 id。
-        """
-        if not calls:
-            return ()
-        return tuple(await asyncio.gather(*(self.execute(call) for call in calls)))
+        async def execute_pending_reads() -> None:
+            if parallel_calls:
+                # gather 按传入顺序返回，即使后面的读操作先完成也不会错位。
+                reads = (self.execute(call) for call in parallel_calls)
+                results.extend(await asyncio.gather(*reads))
+                parallel_calls.clear()
+
+        for call in calls:
+            tool = self._tools.get(call.name)
+            if tool is not None and tool.can_run_in_parallel:
+                parallel_calls.append(call)
+                if len(parallel_calls) == _MAX_PARALLEL_CALLS:
+                    await execute_pending_reads()
+            else:
+                await execute_pending_reads()
+                results.append(await self.execute(call))
+        await execute_pending_reads()
+        return tuple(results)
 
     async def _run(self, name: str, raw_args: str) -> ToolResult:
         # 1) 查表：模型偶尔会凭空点一个不存在的工具，把可用清单给它，它下一轮就能改。

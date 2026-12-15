@@ -29,7 +29,10 @@ CLI 里用户就在键盘前，`.env` 该不该读由他自己决定；服务端
 from __future__ import annotations
 
 import asyncio
+import os
 import re
+import stat
+import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -93,9 +96,45 @@ def _read_text(path: Path, workspace: Workspace) -> str:
         ) from None
 
 
-def _write_text(path: Path, content: str) -> None:
+def _get_file_metadata(path: Path) -> os.stat_result | None:
+    """写入前只接受普通文件，避免把目录或特殊文件整个替换掉。"""
+    try:
+        metadata = path.stat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(metadata.st_mode):
+        raise ToolError(f"{path.name} 不是普通文件，不能覆盖")
+    # 替换目录项只需要目录写权限，必须另外尊重原文件本身的写权限。
+    if not os.access(path, os.W_OK):
+        raise ToolError(f"{path.name} 没有写入权限")
+    return metadata
+
+
+async def _write_text(path: Path, content: str, original_file_stat: os.stat_result | None) -> None:
+    """先写同一文件系统的临时副本，确认目标未变化后再一次替换。"""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content, encoding="utf-8")
+    with tempfile.TemporaryDirectory(dir=path.parent, prefix=".agentlab-write-") as directory:
+        staged_path = Path(directory) / "content"
+        # 线程只写副本。取消等待后即使线程仍在跑，也不会执行下面的替换步骤。
+        await asyncio.to_thread(staged_path.write_text, content, encoding="utf-8")
+        if original_file_stat is None:
+            # 新文件排他发布，避免竞态中覆盖另一个进程刚创建的文件。
+            try:
+                os.link(staged_path, path)
+            except FileExistsError:
+                raise ToolError("目标文件已被创建，请重新读取后再修改") from None
+            return
+        staged_path.chmod(original_file_stat.st_mode & 0o777)
+        current_file_stat = _get_file_metadata(path)
+        if (
+            current_file_stat is None
+            or not os.path.samestat(original_file_stat, current_file_stat)
+            or original_file_stat.st_size != current_file_stat.st_size
+            or original_file_stat.st_mtime_ns != current_file_stat.st_mtime_ns
+            or original_file_stat.st_ctime_ns != current_file_stat.st_ctime_ns
+        ):
+            raise ToolError("目标文件已被修改或删除，请重新读取后再修改")
+        staged_path.replace(path)
 
 
 class _WorkspaceTool(Tool):
@@ -107,6 +146,7 @@ class _WorkspaceTool(Tool):
 
 class ReadFile(_WorkspaceTool):
     name = "read_file"
+    can_run_in_parallel = True
     description = (
         "读取工作区内的文本文件，按行分页。修改文件之前先用它看清原文："
         "结果头部会标出读到的行号范围与全文行数，超大文件用 offset/limit 分段读。"
@@ -185,15 +225,11 @@ class WriteFile(_WorkspaceTool):
         content = _get_str_arg(args, "content")
         shown = self._workspace.display(path)
 
-        if path.is_dir():
-            raise ToolError(f"{shown} 是目录，不能当文件写")
-        existed = path.exists()
-        old_bytes = path.stat().st_size if existed else 0
+        original_file_stat = _get_file_metadata(path)
+        await _write_text(path, content, original_file_stat)
 
-        await asyncio.to_thread(_write_text, path, content)
-
-        action = "已覆盖" if existed else "已新建"
-        detail = f"，原来 {old_bytes:,} 字节" if existed else ""
+        action = "已覆盖" if original_file_stat else "已新建"
+        detail = f"，原来 {original_file_stat.st_size:,} 字节" if original_file_stat else ""
         return ToolResult.success(
             f"{action} {shown}（{len(content.splitlines())} 行，{len(content)} 字符{detail}）"
         )
@@ -227,6 +263,9 @@ class EditFile(_WorkspaceTool):
         if old == new:
             raise ToolError("old_text 与 new_text 完全一样，这次调用不会产生任何改动")
 
+        original_file_stat = _get_file_metadata(path)
+        if original_file_stat is None:
+            raise ToolError(f"文件不存在：{shown}")
         text = await asyncio.to_thread(_read_text, path, self._workspace)
         hits = text.count(old)
         if hits == 0:
@@ -242,7 +281,7 @@ class EditFile(_WorkspaceTool):
 
         line_no = text[: text.index(old)].count("\n") + 1
         updated = text.replace(old, new, 1)
-        await asyncio.to_thread(_write_text, path, updated)
+        await _write_text(path, updated, original_file_stat)
         return ToolResult.success(
             f"已修改 {shown}（从第 {line_no} 行起替换 1 处；"
             f"文件现在 {len(updated.splitlines())} 行）"
@@ -251,6 +290,7 @@ class EditFile(_WorkspaceTool):
 
 class ListFiles(_WorkspaceTool):
     name = "list_files"
+    can_run_in_parallel = True
     description = (
         "列出工作区内某个目录的文件与子目录（跳过 .git/.venv 等），"
         "用来先看清项目结构再决定读哪个文件。目录名以 / 结尾。"
@@ -333,6 +373,7 @@ class ListFiles(_WorkspaceTool):
 
 class Grep(_WorkspaceTool):
     name = "grep"
+    can_run_in_parallel = True
     description = (
         "在工作区内按正则搜索文本，返回 文件:行号: 内容。比逐个 read_file 快得多。"
         "没有命中时不要立刻断言不存在：先确认 pattern 的转义和 glob 是否正确。"
