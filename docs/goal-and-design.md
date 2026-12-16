@@ -3,7 +3,7 @@
 > 一个不用任何 agent 框架、从空目录开始、逐文件手写的生产级 agent。
 > 项目名 **MyAgent**，Python 包名 **agentlab**。
 >
-> 本文保留设计目标和历史决策。当前实现以[进度快照](progress.md)为准。2026-12-15 的[架构评审](architecture-review.md)记录了重试、提示词刷新、预算、工具调度和权限等设计与实现差异，A 阶段已实施，验证和剩余限制见进度 §5。
+> 本文保留设计目标和历史决策。当前实现以[进度快照](progress.md)为准。2026-12-17 的[架构评审 v2](architecture-review.md)（全量重评）只立项核心问题（执行语义、逐请求预算、记忆生命周期、MCP 取消语义），边角项记"暂不处理清单"；A 阶段已验收，待实施批次与重构后的学习方向见进度 §5。
 
 ---
 
@@ -495,4 +495,4 @@ agent 每轮对话都从零开始，用户的持久偏好与踩过的坑每次�
 | 沙箱未做 seccomp / landlock | 只有 bwrap（mount + user + network namespace），无 syscall 过滤 | seccomp + landlock 纵深防御 |
 | Shell 敏感路径 | bwrap 两档沙箱使用 `DEFAULT_DENY_READ_PATHS` 遮挡部分家目录敏感路径 | 2026-12-15 已完成首批遮挡。文件工具和 MCP 的权限另行评估 |
 
-> 受控联网与 seccomp/landlock 继续暂缓。当前建议优先处理可能丢失数据或产生未预期操作的问题，详见[评审第 2 节](architecture-review.md)。
+> 受控联网与 seccomp/landlock 继续暂缓。当前建议优先处理可能丢失数据或产生未预期操作的问题，详见[评审 v2 §2.1](architecture-review.md)。
