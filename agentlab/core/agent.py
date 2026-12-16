@@ -1,14 +1,23 @@
 """文件 7：agent 主循环。
 
 前面六个文件各管一段：`types.py` 定数据、`llm/` 管说话、`tools/` 管做事。
-这个文件把它们串起来，回答唯一的那个问题——**模型要求调工具之后，然后呢？**
+这个文件把它们串起来，回答唯一的那个问题——**模型回来之后，然后呢？**
 
 一轮循环只做四件事：
 
 1. 把当前完整对话和工具清单发给模型（`stream_completion`，逐字吐正文增量）；
-2. 看回来的是不是 `tool_calls`：不是就收工，是就继续；
+2. 看 `stop_reason` 决定下一步：只有 `tool_use` 才执行工具，其余一律收工；
 3. 把这一轮的调用交给注册表按读写顺序调度（`execute_all`）；
 4. 把结果按 `tool_call_id` 配成 `role=tool` 消息追加进对话，回到第 1 步。
+
+两条执行边界，写在循环里而不是文档里：
+
+- **只有 `tool_use` 才执行工具。** 截断（`max_tokens`）、拒答（`refusal`）、
+  正常收工（`end_turn`）即使带着调用块也不执行——被截断的 arguments 不完整，
+  矛盾组合不可信。带调用块的这类消息入历史时丢掉调用块，否则 assistant(tool_calls)
+  后面没有 tool 结果就是非法历史。
+- **最后一步不再执行工具。** 步数用尽而模型还要工具，拒绝本批并抛
+  `StepLimitError`——执行了却落不了盘，等于白干还到处查不到。
 
 循环不产出新数据，只产出"新的消息历史"——模型的每一次判断都基于它，
 所以 `AgentResult.messages` 是完整的轨迹，排查时看它比看日志更准。
@@ -19,9 +28,9 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
-from ..llm.base import LLMClient
+from ..llm.base import LLMClient, ResponseFormatError
 from ..tools.registry import ToolRegistry
 from .context import DEFAULT_BUDGET_TOKENS, fit
 from .events import (
@@ -34,7 +43,7 @@ from .events import (
     ToolCallStarted,
 )
 from .textutil import flatten_and_clip
-from .types import AgentResult, Completion, Message, ToolDefinition, Usage
+from .types import AgentResult, Completion, Message, ToolCallBlock, ToolDefinition, Usage
 
 log = logging.getLogger("agentlab.loop")
 
@@ -46,9 +55,10 @@ _TOOLS_LIMIT = 120
 
 
 class StepLimitError(RuntimeError):
-    """步数用完而模型还在要工具。
+    """步数用完而模型还在要工具，本批工具**没有执行**。
 
     宁可报错也不静默返回半成品：调用方看到异常才知道"任务没完成"。
+    最后一批调用被拒绝而不是执行——执行了却没有历史、没有账，等于白干还查不到。
     真正要防的不是模型笨，而是它在两个工具之间来回试探、每轮都以为有进展——
     这正是用量失控的典型形状。
     """
@@ -138,10 +148,35 @@ class Agent:
                 elapsed_ms,
             )
 
+            # 两条执行边界在 append 之前就位：不完整的响应、坏的调用 ID 都不进历史，
+            # 也不执行工具——模型花了钱，但没有东西能安全落盘。
+            if completion.stop_reason == "incomplete":
+                raise ResponseFormatError(
+                    "模型响应不完整（流中断或没有结束依据）："
+                    "本轮没有执行任何工具，历史保持原样。"
+                )
+            call_ids = [call.id for call in tool_calls]
+            if any(not call_id for call_id in call_ids) or len(set(call_ids)) != len(call_ids):
+                raise ResponseFormatError(
+                    "工具调用的 id 为空或重复：无法把结果配对回模型，本轮已放弃。"
+                )
+
+            reply_text = completion.message.text()
             # 先入历史再判断：收工时 messages 里也带着最后一条 assistant，
             # 否则轨迹缺尾巴，回放时看不出来模型最后说了什么。
-            messages.append(completion.message)
-            reply_text = completion.message.text()
+            # 收工轮却带调用块（矛盾组合 / 截断）时，丢掉调用块只留文本——
+            # assistant(tool_calls) 后面没有 tool 结果就是非法历史，下次请求直接 400。
+            message_to_record = completion.message
+            if tool_calls and completion.stop_reason != "tool_use":
+                message_to_record = replace(
+                    completion.message,
+                    content=tuple(
+                        block
+                        for block in completion.message.content
+                        if not isinstance(block, ToolCallBlock)
+                    ),
+                )
+            messages.append(message_to_record)
 
             # 事件放在"已入历史"之后发：UI 看到的顺序必须和会话里记的顺序一致，
             # 将来用事件重放排查时才不会出现"屏幕上先有、历史里后到"。
@@ -158,7 +193,9 @@ class Agent:
                 ),
             )
 
-            if not tool_calls:
+            # 只有 tool_use 才执行工具。其余停止原因（end_turn / max_tokens /
+            # refusal）一律收工：截断的 arguments 不完整，矛盾组合不可信。
+            if completion.stop_reason != "tool_use":
                 return AgentResult(
                     last_llm_text=reply_text,
                     messages=tuple(messages),
@@ -168,6 +205,10 @@ class Agent:
                     model=last_model,
                     reasoning=last_reasoning,
                 )
+
+            # 已到最后一步：拒绝本批，保留已知用量。执行了却落不了盘，等于白干还查不到。
+            if step == self.max_steps:
+                raise StepLimitError(self.max_steps, messages[-1] if messages else None)
 
             # 先按模型给出的顺序展示整批调用计划。注册表负责决定哪些读取可以并行，
             # 整批结束后再按原顺序展示结果。

@@ -34,7 +34,7 @@ assistant 可以同时带文本和 tool_calls；tool 是工具结果的回填消
 一条 tool 消息只对应一个工具调用。
 """
 
-StopReason = Literal["end_turn", "tool_use", "max_tokens", "refusal"]
+StopReason = Literal["end_turn", "tool_use", "max_tokens", "refusal", "incomplete"]
 """模型为什么停下来。这是主循环的**判断依据**，不是日志。
 
 与 OpenAI 的 finish_reason 一一对应，翻译在适配器里做：
@@ -43,6 +43,10 @@ StopReason = Literal["end_turn", "tool_use", "max_tokens", "refusal"]
     "tool_calls"     → tool_use    要调工具，继续跑（agent 的心跳）
     "length"         → max_tokens  被截断
     "content_filter" → refusal     被拦截，别重试
+
+`incomplete` 不是 OpenAI 的取值，是流式解析自己加的：流结束（EOF）却没有
+`[DONE]`，或整条流里一个内容块都没有——没有结束依据，主循环据此不执行
+工具、不把半条消息写进历史。
 """
 
 

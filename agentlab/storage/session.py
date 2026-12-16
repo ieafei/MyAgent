@@ -435,10 +435,15 @@ class SessionStore:
         for line in iter_lines(session_path):
             try:
                 record = cast(dict[str, object], json.loads(line))
+                # 顶层形状和 ts 都在 try 内：一行坏数据只该跳这一行，
+                # 不该打断整个 --resume（文件被外力改坏时的三种坏法见评审 v2 §4.2）。
+                if not isinstance(record, dict):
+                    raise ValueError(f"记录不是对象：{type(record).__name__}")
                 kind = record.get("type")
                 if kind != "message":
                     raise ValueError(f"未知记录类型 {kind!r}")
                 message = _record_to_message(record["message"])
+                timestamp = float(cast(float, record.get("ts") or 0.0))
             except (ValueError, KeyError, TypeError) as exc:
                 bad += 1
                 log.warning("[session] 跳过 %s 的坏行：%s", session_path.name, exc)
@@ -452,7 +457,7 @@ class SessionStore:
                 if texts:
                     first_user_text = " ".join(texts)
             messages.append(message)
-            stamps.append(float(cast(float, record.get("ts") or 0.0)))
+            stamps.append(timestamp)
 
         session = Session(
             id=session_id,

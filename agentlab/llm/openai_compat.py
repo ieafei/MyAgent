@@ -487,12 +487,17 @@ class OpenAIClient(LLMClient):
                 finish_reason: str | None = None
                 usage = Usage()
                 model = self._model
+                # 两个标志区分"完整收尾"和"流坏在半路"：
+                # 缺 [DONE]（EOF 中断）或缺任何内容块（空流）都没有结束依据。
+                saw_done = False
+                received_any_choice = False
 
                 async for line in response.aiter_lines():
                     payload_text = _sse_payload(line)
                     if payload_text is None:
                         continue
                     if payload_text == "[DONE]":
+                        saw_done = True
                         break
                     try:
                         chunk = json.loads(payload_text)
@@ -508,6 +513,7 @@ class OpenAIClient(LLMClient):
                     choices = chunk.get("choices")
                     if not isinstance(choices, list) or not choices:
                         continue
+                    received_any_choice = True
                     choice = choices[0]
                     if not isinstance(choice, dict):
                         continue
@@ -529,9 +535,15 @@ class OpenAIClient(LLMClient):
 
                 message = accumulator.message()
                 has_call = any(isinstance(b, ToolCallBlock) for b in message.content)
+                stop_reason = _finish_reason_to_stop(finish_reason, has_call)
+                if not saw_done or not received_any_choice:
+                    # 流坏在半路：EOF 前没等到 [DONE]，或一个内容块都没有。
+                    # 宽松兜底只适用于"完整收尾但服务端没给 finish_reason"，
+                    # 不适用于流本身不完整。
+                    stop_reason = "incomplete"
                 completion = Completion(
                     message=message,
-                    stop_reason=_finish_reason_to_stop(finish_reason, has_call),
+                    stop_reason=stop_reason,
                     usage=usage,
                     model=model,
                     reasoning=accumulator.reasoning,

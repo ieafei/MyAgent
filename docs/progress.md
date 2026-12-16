@@ -15,7 +15,7 @@
 
 | 项 | 值 |
 |---|---|
-| 当前阶段 | M1–M11 和 M12 会话管理已完成。§8.5 已补 Shell 敏感路径遮挡、fetch 目标和重定向检查。[架构评审 v2](architecture-review.md)（2026-12-17 全量重评）已定稿，A 阶段数据保护已完成，下一批为 B1 执行边界 |
+| 当前阶段 | M1–M11 和 M12 会话管理已完成。§8.5 已补 Shell 敏感路径遮挡、fetch 目标和重定向检查。[架构评审 v2](architecture-review.md)（2026-12-17 全量重评）已定稿，A 阶段数据保护与 B1 执行语义已完成，下一批为 B2 context 预算 |
 | 入口 | `agentlab` 或 `python -m agentlab.cli`，支持交互和单次任务。用 `-l`、`--resume [ID]`、`--fork [ID]`、`--archive`、`--unarchive`、`--delete` 管理会话 |
 | 工具 | 8 个内置工具（5 个文件工具、shell、fetch、save_memory），另可加载 stdio / HTTP MCP 工具。Shell 使用命令策略、按需确认与 bwrap。当前 `--sandbox read-only` 仅约束 Shell |
 | 提示词 | CLI 启动时组合通用指令、AGENTS.md、技能和记忆。每次任务重建客户端、工具注册表和 Agent。同一 REPL 的提示词尚未逐轮刷新 |
@@ -1404,7 +1404,7 @@ shell.py 执行前先查策略：`forbidden` 直接拒（带原因）、`allow` 
 |---|---|---|
 | 评审 | v2 全量重评：36 个源文件逐行通读 + 3 组离线复现；问题清单只留 4 项核心问题 | 2026-12-17 完成 |
 | A | 会话 ID 全局唯一，防止同批编辑丢失，限制存档清理范围（v1 批次） | 2026-12-16 完成，验证见 5.1 |
-| B1 | 执行语义：主循环按停止原因与步数决策；空流与结束依据缺失不执行工具；会话坏行与审批文案顺手修 | 待实施 |
+| B1 | 执行语义：主循环按停止原因与步数决策；空流与结束依据缺失不执行工具；会话坏行与审批文案顺手修 | 2026-12-17 完成，验证见 5.2 |
 | B2 | context 预算：每次请求前检查预算（闸门从"进场一次"变"每轮都在"） | 待实施 |
 | B3 | memory 生命周期：REPL 逐轮刷新提示词与记忆 | 待实施 |
 | B4 | MCP 生命周期：排队项发送前检查取消；已发送超时只报"结果未知" | 待实施 |
@@ -1448,6 +1448,36 @@ LEFT RIGHT
 12 月 16 日复核通过 `ruff check agentlab` 和严格 mypy（36 个源文件）。本地文件工具异步脚本在沙箱内超时，同一脚本在沙箱外的临时目录复测通过。下一批 B1 从主循环执行边界入手：验证"最后一步仍要求工具时调用次数为 0"。
 
 原有取舍继续有效。程序化接口、多 Agent、批量扩充交互命令、Shell 受控联网和 seccomp/landlock 暂缓。后台任务仍为待评估需求。
+
+### 5.2 B1 执行语义实测（2026-12-17）
+
+**P0-1 · 只有 tool_use 才执行工具**　[主循环](../agentlab/core/agent.py) 拿到 Completion 后先看 `stop_reason`：`incomplete` 或调用 ID 空/重复直接抛 `ResponseFormatError`（不执行、不写历史）；`end_turn` / `max_tokens` / `refusal` 带调用块时不执行，入历史前丢掉调用块只留文本；只有 `tool_use` 才执行；最后一步（`step == max_steps`）仍要工具时拒绝本批抛 `StepLimitError`。`StepLimitError` 语义改为"本批工具没有执行"。
+
+假客户端 7 组（`/tmp/verify_b1.py`），"工具执行"计数为断言核心：
+
+```text
+[最后一步+tool_use]  StepLimitError  工具执行=0     ← 修复前这里是 1
+[max_tokens+调用]    正常返回 max_tokens 执行=0 最后一条调用块数=0
+[end_turn+调用]      正常返回 end_turn 执行=0 最后一条调用块数=0
+[incomplete]         ResponseFormatError 执行=0
+[空id] / [重复id]    ResponseFormatError 执行=0
+[end_turn无调用]     正常返回
+[tool_use 全程]      StepLimitError  工具执行=2     ← 第 1、2 步执行，第 3 步拒绝
+```
+
+**P1-1 · 流式解析区分"流坏在半路"与"完整收尾"**　[适配器](../agentlab/llm/openai_compat.py) 用两个标志判定：缺 `[DONE]`（EOF 中断）或缺任何内容块（空流）→ `StopReason` 新增的 `incomplete`；`[DONE]` 到了但服务端没给 `finish_reason` 保持旧兜底（对齐 codex 的宽松 fallback）。MockTransport 五种流（`/tmp/verify_b1_stream.py`）：
+
+```text
+[空流(只有DONE)]        → incomplete
+[EOF无DONE]             → incomplete（正文增量照吐，收尾判坏）
+[完整但无finish_reason] → end_turn（宽松兜底）
+[完整有stop]            → end_turn
+[半句后EOF]             → incomplete
+```
+
+**顺手修**　会话读回（[session.py](../agentlab/storage/session.py)）把顶层形状检查和 ts 解析移进 try 块：ts 非法、顶层非对象三种坏行各只跳一行、其余历史完整读回。审批文案（[assemble.py](../agentlab/assembly/assemble.py)）改为"按审批规则，命令可能直接执行，也可能先展示给用户确认"；真实任务里模型复述了这句新语义（1 步 · in 2211 / out 83）。
+
+真实 CLI 回归（`--max-steps 6` 读 README）：2 步 · in 4664 / out 225，`read_file` 正常执行。`ruff check agentlab` + `mypy agentlab` 全绿。
 
 ### M1 验收清单（8 项全部有真实证据）
 
@@ -1552,6 +1582,7 @@ M2 进展：`tools/base.py` ✅（3.6）→ `registry.py` ✅（3.11）→ `buil
 | 2026-12-15 | **deny_read：沙箱挡读敏感路径（8.5 之一，本提交）**：`--ro-bind / /` 只挡写不挡读，沙箱内命令能 `cat ~/.ssh/id_rsa` 读走秘密。`sandbox.py` 加 `DEFAULT_DENY_READ_PATHS`（`.ssh`/`.aws`/`.gnupg`/`.netrc`/`.git-credentials`/`.docker/config.json`），两档沙箱都生效：目录用 `--perms 000 --tmpfs + --remount-ro` 盖空（对齐 codex `append_existing_unreadable_path_args`），文件用 `--ro-bind-data /dev/null fd`（实测 bind /dev/null 设备节点在 user namespace 里 open 报 Permission denied、tmpfs 挂文件路径会把文件变目录，bind-data 是 codex 同款）；掩码排在 workspace bind 之后（bwrap 后挂优先，home 启动时秘密不被 bind 带回来）；不存在的路径跳过、workspace 自身防御。接口升级：`build_sandbox_argv` 返回 `(argv, bind_data_fds)`，shell `_execute` spawn 时 `pass_fds` 传递、finally 关闭父进程侧 fd。与 codex 的刻意差异：codex 清单来自 config 层支持 glob，agentlab 无 config 体系做内建默认。验证：/tmp/test_deny_read.sh 7 组（home 启动时 id_rsa Permission denied / /tmp workspace 同挡 / .netrc 读 0 字节 / 不存在跳过 / 普通命令+工作区可写回归 / read-only 写拒+挡读 / danger 裸跑）；真实端到端跑通（模型拒 cat 私钥是安全意识、`ls ~/.ssh` 被 command_policy 默认问人档拦住——policy 问询层 + 沙箱物理层两层关系照常）；ruff + mypy 全绿 |
 | 2026-12-15 | **架构评审 v1**　基于 `0cc9045` 完成离线复现、代码审查和[分批优化方案](architecture-review.md)，同步状态快照。未改运行代码 |
 | 2026-12-15 | **A 阶段数据保护**　完成 P0-1、P0-2 和 P1-7 的清理范围，真实 CLI 输出和限制见 §5.1 |
+| 2026-12-17 | **B1 执行语义（本提交）**：主循环只有 `tool_use` 才执行工具，最后一步拒绝本批（P0-1）；流式解析用 `saw_done` / `received_any_choice` 区分"流坏在半路"与"完整收尾"（P1-1，`StopReason` 新增 `incomplete`）；调用 ID 空/重复拒绝执行；`end_turn`/`max_tokens`/`refusal` 带调用块时丢弃调用块只留文本入历史（否则 assistant(tool_calls) 无 tool 结果 = 非法历史）。顺手修：会话坏行（顶层形状 + ts）只跳一行不崩溃、system prompt 审批文案对齐实际语义。验证见 §5.2；ruff + mypy 全绿 |
 
 ### 2026-11-18 的两条调整
 
@@ -1572,7 +1603,7 @@ M2 进展：`tools/base.py` ✅（3.6）→ `registry.py` ✅（3.11）→ `buil
 
 ## 7. 已知问题
 
-新增风险、触发条件及验收方式见[评审 v2](architecture-review.md)。同名归档和同批编辑已在 A 阶段处理。下一批（B1）优先关注最后一步仍执行工具与空流误判；随后是逐请求预算（B2）、记忆逐轮刷新（B3）与 MCP 排队超时后补发（B4）。
+新增风险、触发条件及验收方式见[评审 v2](architecture-review.md)。同名归档和同批编辑已在 A 阶段处理，最后一步执行工具与空流误判已在 B1 修复。下一批（B2）是逐请求预算，随后是记忆逐轮刷新（B3）与 MCP 排队超时后补发（B4）。
 
 | 问题 | 影响 | 处理 |
 |---|---|---|
