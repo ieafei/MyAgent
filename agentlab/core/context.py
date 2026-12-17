@@ -63,8 +63,8 @@ def _block_text(block: ContentBlock) -> str:
 
 
 @dataclass(frozen=True, slots=True)
-class FitResult:
-    """一次预算适配的结果。`changed` 为 False 时输入原样返回。"""
+class CompactionResult:
+    """一次上下文压缩的结果。`changed` 为 False 时输入原样返回。"""
 
     messages: list[Message]
     before_tokens: int
@@ -79,29 +79,33 @@ class FitResult:
         return self.squeezed > 0 or self.dropped > 0
 
 
-def fit(
+def compact(
     messages: Sequence[Message],
     *,
     max_tokens: int = DEFAULT_BUDGET_TOKENS,
     keep_recent: int = DEFAULT_KEEP_RECENT,
     tool_keep_chars: int = DEFAULT_TOOL_KEEP_CHARS,
-) -> FitResult:
-    """把历史塞进 `max_tokens` 预算内。
+) -> CompactionResult:
+    """把历史塞进 `max_tokens` 预算内。两级手段的语义不同：
+
+    - **压缩是无损的**：工具结果换成"开头 + 原文 N 字符"，消息还在、配对还在，
+      所以覆盖**全部**工具消息，包括最近几条——刚回填的超大结果同样压；
+    - **丢弃是破坏性的**：从最早的开始成对丢，但 system 和最近 `keep_recent` 条
+      是当前任务现场，永不牺牲。
 
     不修改入参：返回的永远是新的 list（消息本身不可变，可以安全共享）。
     实在塞不下就停在预算之上——和 `session.trim()` 一样，宁可超，不做破坏性的裁剪。
     """
     before_tokens = estimate_messages(messages)
     if before_tokens <= max_tokens:
-        return FitResult(list(messages), before_tokens, before_tokens, 0, 0)
+        return CompactionResult(list(messages), before_tokens, before_tokens, 0, 0)
 
     fitted_messages = list(messages)
-    # system 永远在头上，最后 keep_recent 条是现场；head 到 squeezable_end 之间才是可牺牲的。
+    # system 永远在头上（对话前提）；压缩不设保护区，丢弃才护住最近现场。
     head = 1 if fitted_messages and fitted_messages[0].role == "system" else 0
-    squeezable_end = max(head, len(fitted_messages) - keep_recent)
 
     squeezed = 0
-    for i in range(head, squeezable_end):
+    for i in range(head, len(fitted_messages)):
         compressed = _squeeze_tool_message(fitted_messages[i], tool_keep_chars)
         if compressed is not None:
             fitted_messages[i] = compressed
@@ -120,7 +124,7 @@ def fit(
         del fitted_messages[head : head + span]
         dropped += span
 
-    return FitResult(
+    return CompactionResult(
         fitted_messages, before_tokens, estimate_messages(fitted_messages), squeezed, dropped
     )
 
@@ -147,8 +151,8 @@ __all__ = [
     "DEFAULT_BUDGET_TOKENS",
     "DEFAULT_KEEP_RECENT",
     "DEFAULT_TOOL_KEEP_CHARS",
-    "FitResult",
+    "CompactionResult",
+    "compact",
     "estimate_messages",
     "estimate_tokens",
-    "fit",
 ]

@@ -32,7 +32,7 @@ from dataclasses import dataclass, replace
 
 from ..llm.base import LLMClient, ResponseFormatError
 from ..tools.registry import ToolRegistry
-from .context import DEFAULT_BUDGET_TOKENS, fit
+from .context import DEFAULT_BUDGET_TOKENS, compact
 from .events import (
     AssistantReplied,
     Event,
@@ -91,22 +91,15 @@ class Agent:
     ) -> AgentResult:
         """跑一次任务。`history` 是之前几轮的消息，`None`/空表示从零开始。
 
+        每一轮发请求前都按 `max_context_tokens` 检查预算，超了先压缩工具结果、
+        再成对丢消息（见 `context.compact`）——工具回填只会让消息变长，只在入口压一次
+        几轮之后就会打爆窗口。
+
         `on_event` 是过程中的**通知**（见 `events.py`）：不传就一点额外开销都没有，
         传了也不改变任何返回值——`AgentResult` 仍然是唯一的权威结果，事件只是让人
         在等待期间看得见进度。
         """
-        # 发给模型前先按预算压一遍：历史来自 session，可能已经很长，
-        # 而一次任务内部还会继续长（每轮的工具结果都追加），不在入口压就会打爆窗口。
-        fitted = fit(history, max_tokens=self.max_context_tokens)
-        if fitted.changed:
-            log.info(
-                "[ctx] %d→%d tokens（压缩 %d 条工具结果，丢弃 %d 条消息）",
-                fitted.before_tokens,
-                fitted.after_tokens,
-                fitted.squeezed,
-                fitted.dropped,
-            )
-        messages = self._start(user_input, fitted.messages)
+        messages = self._start(user_input, history)
         # 工具清单在整个任务期间不变，循环外取一次即可；
         # 每轮都调 definitions() 会白白重建一遍 Schema。
         tools = self.registry.definitions()
@@ -115,6 +108,20 @@ class Agent:
         last_model = ""
 
         for step in range(1, self.max_steps + 1):
+            # 每轮发请求前检查预算：闸门从"进场一次"变"每轮都在"。
+            # 工具回填只会让消息变长，只在入口压一次，几轮之后就打爆窗口。
+            # compact 幂等：压过的不再压，只有真的超预算时才动历史。
+            compaction = compact(messages, max_tokens=self.max_context_tokens)
+            if compaction.changed:
+                log.info(
+                    "[ctx] step=%d %d→%d tokens（压缩 %d 条工具结果，丢弃 %d 条消息）",
+                    step,
+                    compaction.before_tokens,
+                    compaction.after_tokens,
+                    compaction.squeezed,
+                    compaction.dropped,
+                )
+                messages = compaction.messages
             # 在 `complete()` 之前发：这一行的意思就是"请求已经发出去了"。
             # 放在之后发，UI 就要等模型回来才知道"刚才在等"——等于没通知。
             _emit(on_event, StepStarted(step=step))

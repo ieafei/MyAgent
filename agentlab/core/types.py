@@ -295,7 +295,7 @@ def pair_span(messages: Sequence[Message], index: int) -> int:
     """从 `index` 起，这一条连同必须一起走的兄弟，一共几条。
 
     `assistant(tool_calls)` 后面必须紧跟它的 `tool` 消息，只删一半就是非法历史。
-    裁剪逻辑（`context.fit` 按 token、`storage.Session.trim` 按条数）共用这一条规则，
+    裁剪逻辑（`context.compact` 按 token、`storage.Session.trim` 按条数）共用这一条规则，
     所以放在数据契约里，而不是各自内联一份。
     """
     if messages[index].role != "assistant" or not messages[index].tool_calls():

@@ -112,7 +112,7 @@ class Session:
     def append(self, *messages: Message) -> None:
         """追加一轮任务的**原始**消息。
 
-        只追加、不替换：`context.fit()` 压过的形态是"发送时的视图"，不是历史
+        只追加、不替换：`context.compact()` 压过的形态是"发送时的视图"，不是历史
         （4.14 R1）。替换式写入会把早期消息永久抹掉。
         """
         self.messages.extend(messages)

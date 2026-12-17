@@ -19,10 +19,10 @@ from .context import (
     DEFAULT_BUDGET_TOKENS,
     DEFAULT_KEEP_RECENT,
     DEFAULT_TOOL_KEEP_CHARS,
-    FitResult,
+    CompactionResult,
+    compact,
     estimate_messages,
     estimate_tokens,
-    fit,
 )
 from .events import (
     AssistantReplied,
@@ -59,7 +59,7 @@ __all__ = [
     "DEFAULT_TOOL_KEEP_CHARS",
     "Event",
     "EventHandler",
-    "FitResult",
+    "CompactionResult",
     "Message",
     "pair_span",
     "Role",
@@ -73,9 +73,9 @@ __all__ = [
     "ToolDefinition",
     "ToolResultBlock",
     "Usage",
-    "flatten_and_clip",
+    "compact",
     "estimate_messages",
     "estimate_tokens",
-    "fit",
+    "flatten_and_clip",
     "strip_unencodable",
 ]
