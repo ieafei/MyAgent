@@ -28,6 +28,7 @@ from ..tools.command_policy import CommandPolicy
 from ..tools.mcp_manager import McpManager, load_mcp_servers
 from ..tools.registry import ToolRegistry
 from ..tools.sandbox import SandboxMode
+from .memory import format_memory_section, load_memory
 
 log = logging.getLogger("agentlab.assembly.assemble")
 
@@ -75,13 +76,28 @@ def _load_project_instructions(root: Path) -> str:
 
 @dataclass(frozen=True, slots=True)
 class _Options:
-    """一次进程启动后不再变化的东西。放一起是为了传参时不用排七个位置参数。"""
+    """一次进程启动后不再变化的东西。放一起是为了传参时不用排七个位置参数。
+
+    `system` 只含进程期固定的三段（通用规则 + AGENTS.md + skills）——
+    第四段（跨会话记忆）每轮 run 由 `_build_system_prompt` 重读重拼。
+    """
 
     root: Path
     system: str
     max_steps: int
     model: str | None
     sandbox_mode: SandboxMode = "workspace-write"
+
+
+def _build_system_prompt(options: _Options) -> str:
+    """拼完整 system prompt：进程期固定的三段 + 每轮重读的记忆段。
+
+    AGENTS.md / skills 是启动期资源，进程内不变；记忆不同——save_memory
+    工具写盘后，同一 REPL 的下一轮就该看到新内容，所以每轮 run 都重读重拼。
+    什么每轮更新、什么进程期固定，这条边界是 memory 设计的地基。
+    """
+    memory_section = format_memory_section(load_memory())
+    return f"{options.system}\n\n{memory_section}" if options.system else memory_section
 
 
 async def _ask(
@@ -127,7 +143,7 @@ async def _ask(
         agent = Agent(
             client=client,
             registry=tool_registry,
-            system_prompt=options.system,
+            system_prompt=_build_system_prompt(options),
             max_steps=options.max_steps,
         )
         return await agent.run(text, history, on_event=on_event)

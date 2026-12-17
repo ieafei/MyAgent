@@ -15,7 +15,7 @@
 
 | 项 | 值 |
 |---|---|
-| 当前阶段 | M1–M11 和 M12 会话管理已完成。§8.5 已补 Shell 敏感路径遮挡、fetch 目标和重定向检查。[架构评审 v2](architecture-review.md)（2026-12-17 全量重评）已定稿，A 阶段数据保护、B1 执行语义、B2 context 预算已完成，下一批为 B3 memory 生命周期 |
+| 当前阶段 | M1–M11 和 M12 会话管理已完成。§8.5 已补 Shell 敏感路径遮挡、fetch 目标和重定向检查。[架构评审 v2](architecture-review.md)（2026-12-17 全量重评）已定稿，A 阶段数据保护、B1 执行语义、B2 context 预算、B3 memory 生命周期已完成，下一批为 B4 MCP 生命周期 |
 | 入口 | `agentlab` 或 `python -m agentlab.cli`，支持交互和单次任务。用 `-l`、`--resume [ID]`、`--fork [ID]`、`--archive`、`--unarchive`、`--delete` 管理会话 |
 | 工具 | 8 个内置工具（5 个文件工具、shell、fetch、save_memory），另可加载 stdio / HTTP MCP 工具。Shell 使用命令策略、按需确认与 bwrap。当前 `--sandbox read-only` 仅约束 Shell |
 | 提示词 | CLI 启动时组合通用指令、AGENTS.md、技能和记忆。每次任务重建客户端、工具注册表和 Agent。同一 REPL 的提示词尚未逐轮刷新 |
@@ -1406,7 +1406,7 @@ shell.py 执行前先查策略：`forbidden` 直接拒（带原因）、`allow` 
 | A | 会话 ID 全局唯一，防止同批编辑丢失，限制存档清理范围（v1 批次） | 2026-12-16 完成，验证见 5.1 |
 | B1 | 执行语义：主循环按停止原因与步数决策；空流与结束依据缺失不执行工具；会话坏行与审批文案顺手修 | 2026-12-17 完成，验证见 5.2 |
 | B2 | context 预算：每次请求前检查预算（闸门从"进场一次"变"每轮都在"） | 2026-12-17 完成，验证见 5.3 |
-| B3 | memory 生命周期：REPL 逐轮刷新提示词与记忆 | 待实施 |
+| B3 | memory 生命周期：REPL 逐轮刷新提示词与记忆 | 2026-12-17 完成，验证见 5.4 |
 | B4 | MCP 生命周期：排队项发送前检查取消；已发送超时只报"结果未知" | 待实施 |
 
 B2/B3 完成后进入特性学习阶段（context engineering、memory、multi agent），见[评审 v2 §5](architecture-review.md)。
@@ -1505,6 +1505,29 @@ LEFT RIGHT
 **边界（明确接受）**：本轮回填的超大结果若在收工前被压，落盘历史里也是压缩版——依赖 output_archive 的路径提示读回全文（历史单轨，不存两份）。语义摘要（codex 的 handoff summary）不做，是评审 §5.1 学习阶段的下一课。
 
 真实 CLI 回归（`--max-steps 6` 读 README）：2 步 · in 4194 / out 170，正常任务不触发压缩（无 `[ctx]` 日志）。`ruff check agentlab` + `mypy agentlab` 全绿。
+
+### 5.4 B3 memory 生命周期实测（2026-12-17）
+
+**P1-4 · 记忆每轮 run 重读重拼**　system prompt 第四段（跨会话记忆）从 CLI 入口"进程启动拼一次"移到装配层 [_build_system_prompt](../agentlab/assembly/assemble.py) 每轮 run 重读重拼——`save_memory` 写盘后，同一 REPL 的下一轮立即可见。`_Options.system` 只含进程期固定的前三段（通用规则 + AGENTS.md + skills）。对齐 codex 语义：codex 靠 memory 工具每次调用实时读盘获得"写后可见"（prompt 注入的摘要只在 initial context 构建时读一次），agentlab 记忆全量注入、无 read 工具，故以"每轮重读文件重拼 prompt"实现同一原则。代码层读优于让模型用 read_file 读：零工具调用、确定性（不依赖模型想起去读）、第一轮即生效。
+
+离线（`/tmp/verify_b3.py`，隔离 HOME）：空记忆注入机制说明；模拟写盘后第二轮 prompt 含"用户最喜欢的颜色是蓝色"。
+
+真实端到端（临时 HOME/会话/账本，不污染真实记忆），评审验收场景本身：
+
+```text
+$ printf '请调用 save_memory 工具，把「用户最喜欢的颜色是蓝色」存进记忆，其他什么都不要做。\n我喜欢的颜色是什么？\n:q\n' | agentlab --max-steps 8
+› · 第 1 步
+  ↳ save_memory {"content": "# 用户偏好\n\n- 用户最喜欢的颜色是蓝色。\n"}
+    ✓ save_memory · 26 字符
+· 第 2 步
+我已通过 save_memory 把「用户最喜欢的颜色是蓝色」这一条写入记忆……
+2 步 · in 4192 / out 146 · 缓存 3712 · 1912ms · deepseek-flash
+› · 第 1 步
+你最喜欢的颜色是蓝色。
+1 步 · in 2144 / out 21 · 缓存 256 · 638ms · deepseek-flash
+```
+
+第二轮直接答出蓝色（v1 复现 `[False, True]` 的 False 半边，现已为 `[True, True]`）。`ruff check agentlab` + `mypy agentlab` 全绿。
 
 ### M1 验收清单（8 项全部有真实证据）
 
@@ -1611,6 +1634,7 @@ M2 进展：`tools/base.py` ✅（3.6）→ `registry.py` ✅（3.11）→ `buil
 | 2026-12-15 | **A 阶段数据保护**　完成 P0-1、P0-2 和 P1-7 的清理范围，真实 CLI 输出和限制见 §5.1 |
 | 2026-12-17 | **B1 执行语义（本提交）**：主循环只有 `tool_use` 才执行工具，最后一步拒绝本批（P0-1）；流式解析用 `saw_done` / `received_any_choice` 区分"流坏在半路"与"完整收尾"（P1-1，`StopReason` 新增 `incomplete`）；调用 ID 空/重复拒绝执行；`end_turn`/`max_tokens`/`refusal` 带调用块时丢弃调用块只留文本入历史（否则 assistant(tool_calls) 无 tool 结果 = 非法历史）。顺手修：会话坏行（顶层形状 + ts）只跳一行不崩溃、system prompt 审批文案对齐实际语义。验证见 §5.2；ruff + mypy 全绿 |
 | 2026-12-17 | **B2 context 预算（本提交）**：`fit` 改名 `compact`（`FitResult` → `CompactionResult`），检查点从 `Agent.run` 入口移到循环内——每轮发请求前检查预算，超了才压（幂等）；压缩与丢弃的保护区拆开——压缩是无损的，覆盖全部工具消息包括最近几条；丢弃才是破坏性的，仍护住 system 与最近 8 条。入口检查删除（第一轮循环门口的检查等价且能看到 system prompt）。边界：收工前被压的超大回填以压缩版落盘，靠 output_archive 读回。验证见 §5.3；ruff + mypy 全绿 |
+| 2026-12-17 | **B3 memory 生命周期（本提交）**：system prompt 第四段（记忆）从 CLI 入口挪到装配层 `_build_system_prompt` 每轮 run 重读重拼——save_memory 写盘后同一 REPL 下一轮立即可见；`_Options.system` 只含进程期固定的前三段；memory 读写路径同层。验证见 §5.4；ruff + mypy 全绿 |
 
 ### 2026-11-18 的两条调整
 
@@ -1631,7 +1655,7 @@ M2 进展：`tools/base.py` ✅（3.6）→ `registry.py` ✅（3.11）→ `buil
 
 ## 7. 已知问题
 
-新增风险、触发条件及验收方式见[评审 v2](architecture-review.md)。同名归档和同批编辑已在 A 阶段处理，最后一步执行工具与空流误判已在 B1 修复，逐请求预算已在 B2 落地。下一批（B3）是记忆逐轮刷新，随后是 MCP 排队超时后补发（B4）。
+新增风险、触发条件及验收方式见[评审 v2](architecture-review.md)。同名归档和同批编辑已在 A 阶段处理，最后一步执行工具与空流误判已在 B1 修复，逐请求预算已在 B2 落地，记忆逐轮刷新已在 B3 完成。下一批（B4）是 MCP 排队超时后补发。
 
 | 问题 | 影响 | 处理 |
 |---|---|---|

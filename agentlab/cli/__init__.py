@@ -25,7 +25,6 @@ from rich.console import Console
 from rich.markup import escape
 
 from ..assembly.assemble import SYSTEM_PROMPT, _load_project_instructions, _Options
-from ..assembly.memory import format_memory_section, load_memory
 from ..assembly.skills import format_skills_catalog, load_skills
 from ..storage import SessionStore
 from ..tools.sandbox import SandboxMode
@@ -56,11 +55,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     # 凭据两级（见 _load_env_files）：项目级 <root>/.env 优先，用户级 ~/.agentlab/.env 兜底。
     # 加载是入口的职责，库不该改调用方的环境（见 OpenAIClient.from_env 的注释）。
     _load_env_files(root)
-    # 系统提示词分两层：通用规则（写死，所有项目一致）+ 项目级指令（AGENTS.md 动态读）。
-    # 即使 --system 覆盖了通用规则，项目指令也照样追加——它描述的是"这个项目怎么干活"。
-    base_system = args.system or SYSTEM_PROMPT.format(root=root)
     # 系统提示词分三层拼起来：通用规则（写死）+ 项目指令（AGENTS.md）+ 技能目录（skills）。
     # 即使 --system 覆盖了通用规则，后两层也照样追加——它们描述的是"这个项目怎么干活"。
+    # 第四段（跨会话记忆）不在这里拼：它要跟着 save_memory 的写盘逐轮刷新，
+    # 由装配层 _ask 每轮 run 重读重拼（见 assemble.py）。
+    base_system = args.system or SYSTEM_PROMPT.format(root=root)
     system_sections = [base_system]
     project_instructions = _load_project_instructions(root)
     if project_instructions:
@@ -68,9 +67,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     skills_catalog = format_skills_catalog(load_skills(root))
     if skills_catalog:
         system_sections.append(skills_catalog)
-    # 第四段：跨会话记忆（memory）。空记忆也注入机制说明——模型得先知道有
-    # save_memory 工具才会开始积累（见 memory.py 的模块 docstring）。
-    system_sections.append(format_memory_section(load_memory()))
     # argparse 的 choices 已把 args.sandbox 限制在三个合法值里，cast 只是告诉类型检查器。
     sandbox_mode = cast(SandboxMode, args.sandbox)
     options = _Options(
