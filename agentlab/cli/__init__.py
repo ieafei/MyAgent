@@ -24,7 +24,7 @@ from dotenv import load_dotenv
 from rich.console import Console
 from rich.markup import escape
 
-from ..assembly.assemble import SYSTEM_PROMPT, _load_project_instructions, _Options
+from ..assembly.assemble import _load_project_instructions, _Options, render_system_prompt
 from ..assembly.skills import format_skills_catalog, load_skills
 from ..storage import SessionStore
 from ..tools.sandbox import SandboxMode
@@ -59,7 +59,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     # 即使 --system 覆盖了通用规则，后两层也照样追加——它们描述的是"这个项目怎么干活"。
     # 第四段（跨会话记忆）不在这里拼：它要跟着 save_memory 的写盘逐轮刷新，
     # 由装配层 _ask 每轮 run 重读重拼（见 assemble.py）。
-    base_system = args.system or SYSTEM_PROMPT.format(root=root)
+    base_system = args.system or render_system_prompt(root)
     system_sections = [base_system]
     project_instructions = _load_project_instructions(root)
     if project_instructions:

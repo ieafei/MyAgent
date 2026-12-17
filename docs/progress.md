@@ -1662,6 +1662,7 @@ M2 进展：`tools/base.py` ✅（3.6）→ `registry.py` ✅（3.11）→ `buil
 | 2026-12-17 | **B2 context 预算（本提交）**：`fit` 改名 `compact`（`FitResult` → `CompactionResult`），检查点从 `Agent.run` 入口移到循环内——每轮发请求前检查预算，超了才压（幂等）；压缩与丢弃的保护区拆开——压缩是无损的，覆盖全部工具消息包括最近几条；丢弃才是破坏性的，仍护住 system 与最近 8 条。入口检查删除（第一轮循环门口的检查等价且能看到 system prompt）。边界：收工前被压的超大回填以压缩版落盘，靠 output_archive 读回。验证见 §5.3；ruff + mypy 全绿 |
 | 2026-12-17 | **B3 memory 生命周期（本提交）**：system prompt 第四段（记忆）从 CLI 入口挪到装配层 `_build_system_prompt` 每轮 run 重读重拼——save_memory 写盘后同一 REPL 下一轮立即可见；`_Options.system` 只含进程期固定的前三段；memory 读写路径同层。验证见 §5.4；ruff + mypy 全绿 |
 | 2026-12-17 | **B4 MCP 生命周期（本提交）**：`_JsonRpcEngine.drop_abandoned` 供 HTTP writer 发送前检查——排队期间调用方超时/取消的请求清出 pending、跳过不发出（server 不再白执行）；`McpClient.connect` 以 `should_send` 回调接线，stdio 收下不用（同步写入无排队窗口）；被跳过的请求顺带清出 pending 簿（原会泄漏），`fail_all` 后队列残留同样跳过；工具超时文案改为"结果未知，请先确认现状"，不诱导重试。验证见 §5.5；ruff + mypy 全绿 |
+| 2026-12-17 | **assemble.py CR 三个 🟡 修复（本提交）**：① try 提前覆盖 client 之后全部装配代码——装配路径任何一步抛错都 aclose httpx 连接池（manager 构造抛错由外层 finally 兜底，内层 finally 只负责已构造的 manager）；② `SYSTEM_PROMPT` 占位符 `{root}` 改为 `__ROOT__`，新增 `render_system_prompt` 用 `str.replace` 渲染——工作区路径含花括号不再 KeyError（CLI 调用点同步切换）；③ 文案"工具分三类（实列四行）"改为"工具分两组（内置 / MCP）"。验证：花括号路径渲染、装配两个断点抛错仍 aclose、真实 CLI 花括号工作区全链路；ruff + mypy 全绿 |
 
 ### 2026-11-18 的两条调整
 

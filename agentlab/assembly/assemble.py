@@ -32,13 +32,13 @@ from .memory import format_memory_section, load_memory
 
 log = logging.getLogger("agentlab.assembly.assemble")
 
-SYSTEM_PROMPT = """你是运行在用户本机终端里的 agent，工作区根目录是 {root}。
+SYSTEM_PROMPT = """你是运行在用户本机终端里的 agent，工作区根目录是 __ROOT__。
 
-工具分三类：
-- 文件：list_files / read_file / grep / write_file / edit_file。路径必须在工作区内。
-- 网络：fetch。GET 一个 http/https 地址，返回状态码与正文。只读、无副作用，不需要确认。
-- shell：在工作区根目录执行一条命令（测试、构建、git、格式转换）。**按审批规则，
-  命令可能直接执行，也可能先展示给用户确认**，所以命令要写完整、能独立读懂。
+工具分两组：
+- 内置：文件（list_files / read_file / grep / write_file / edit_file，路径必须在工作区内）、
+  fetch（GET 一个 http/https 地址，返回状态码与正文，只读、无副作用，不需要确认）、
+  shell（在工作区根目录执行一条命令——测试、构建、git、格式转换。**按审批规则，
+  命令可能直接执行，也可能先展示给用户确认**，所以命令要写完整、能独立读懂）。
 - MCP（名字带 `mcp__` 前缀）：来自工作区 `.agentlab/mcp.toml` 里配置的外部服务，
   能力看各自的工具描述。
 
@@ -49,6 +49,16 @@ SYSTEM_PROMPT = """你是运行在用户本机终端里的 agent，工作区根�
 
 只做用户要求的事：**不要顺手新建记忆、笔记、TODO 这类文件**，也不要改与任务无关的文件。
 真要落盘，先问一句。跨会话记忆（用户偏好、经验教训）走 `save_memory` 工具，不落工作区文件。"""
+
+
+def render_system_prompt(root: Path) -> str:
+    """把模板里的工作区根目录占位符换成真实路径。
+
+    用 `str.replace` 而不是 `str.format`：工作区路径可能含花括号
+    （如 `/tmp/{wip}/ws`），format 会把路径里的花括号也当占位符解析，
+    撞上就 KeyError。
+    """
+    return SYSTEM_PROMPT.replace("__ROOT__", str(root))
 
 
 def _load_project_instructions(root: Path) -> str:
@@ -115,40 +125,48 @@ async def _ask(
     选后者：一行 `asyncio.run` 换来 Ctrl-C 干净中断，值。
     """
     client = _client(options.model)
-    # 大输出的副本写在工作区里：`read_file` 的沙箱本来就能读到它，模型照提示语里的路径
-    # 就能把被压缩掉的全文读回来，不必重跑一遍命令。
-    output_archive = OutputArchive(options.root)
-    tool_registry = ToolRegistry(output_sink=output_archive)
-    for tool in make_file_tools(options.root):
-        tool_registry.register(tool)
-    tool_registry.register(make_fetch_tool(output_archive))
-    tool_registry.register(SaveMemory())
-    # 审批规则每 run 重新读一次：文件很小，换来"随手改了 rules 不用重启进程"。
-    command_policy = CommandPolicy.load()
-    # approve 只透传，不看内容：`_ask` 的职责是"跑任务"，不该知道终端长什么样。
-    tool_registry.register(
-        make_shell_tool(options.root, approve, output_archive, command_policy, options.sandbox_mode)
-    )
-    # MCP 连接绑定事件循环（和 httpx 客户端同一约束），所以每 run 重新连接全部 server；
-    # required server 起不来时 load_tools 抛 McpStartupError，本次 run 在开工前就中止。
-    # manager 只负责"连 + 转"（适配成 McpTool），注册进 registry 是装配层的事。
-    mcp_manager = McpManager(load_mcp_servers(options.root))
+    # client 之后的一切都在 try 里：装配路径任何一步抛错（输出存档、规则文件、
+    # MCP 配置……），finally 都会关掉 httpx 连接池，不留泄漏。内层 finally 管
+    # MCP 连接——manager 构造在内层 try 之前，load_mcp_servers 抛错时内层还没
+    # 进入、不引用未赋值的 manager，由外层 aclose 兜底。
     try:
-        for tool in await mcp_manager.load_tools():
-            try:
-                tool_registry.register(tool)
-            except ValueError as exc:
-                # 名字撞车或 schema 非法：这个工具不上架，别的照常。
-                log.warning("[mcp] 工具 %s 注册失败（%s），已跳过", tool.name, exc)
-        agent = Agent(
-            client=client,
-            registry=tool_registry,
-            system_prompt=_build_system_prompt(options),
-            max_steps=options.max_steps,
+        # 大输出的副本写在工作区里：`read_file` 的沙箱本来就能读到它，模型照提示语里的路径
+        # 就能把被压缩掉的全文读回来，不必重跑一遍命令。
+        output_archive = OutputArchive(options.root)
+        tool_registry = ToolRegistry(output_sink=output_archive)
+        for tool in make_file_tools(options.root):
+            tool_registry.register(tool)
+        tool_registry.register(make_fetch_tool(output_archive))
+        tool_registry.register(SaveMemory())
+        # 审批规则每 run 重新读一次：文件很小，换来"随手改了 rules 不用重启进程"。
+        command_policy = CommandPolicy.load()
+        # approve 只透传，不看内容：`_ask` 的职责是"跑任务"，不该知道终端长什么样。
+        tool_registry.register(
+            make_shell_tool(
+                options.root, approve, output_archive, command_policy, options.sandbox_mode
+            )
         )
-        return await agent.run(text, history, on_event=on_event)
+        # MCP 连接绑定事件循环（和 httpx 客户端同一约束），所以每 run 重新连接全部 server；
+        # required server 起不来时 load_tools 抛 McpStartupError，本次 run 在开工前就中止。
+        # manager 只负责"连 + 转"（适配成 McpTool），注册进 registry 是装配层的事。
+        mcp_manager = McpManager(load_mcp_servers(options.root))
+        try:
+            for tool in await mcp_manager.load_tools():
+                try:
+                    tool_registry.register(tool)
+                except ValueError as exc:
+                    # 名字撞车或 schema 非法：这个工具不上架，别的照常。
+                    log.warning("[mcp] 工具 %s 注册失败（%s），已跳过", tool.name, exc)
+            agent = Agent(
+                client=client,
+                registry=tool_registry,
+                system_prompt=_build_system_prompt(options),
+                max_steps=options.max_steps,
+            )
+            return await agent.run(text, history, on_event=on_event)
+        finally:
+            await mcp_manager.close()
     finally:
-        await mcp_manager.close()
         await client.aclose()
 
 
