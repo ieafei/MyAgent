@@ -152,6 +152,20 @@ class _JsonRpcEngine:
                 pending.result_future.set_exception(error)
         self._pending_requests.clear()
 
+    def drop_abandoned(self, request_id: int) -> bool:
+        """writer 发送前调用：调用方已经放弃的请求，清出 pending 并回报 True。
+
+        调用方超时/取消只让 result_future 变成 done，pending 表里这条记录还在
+        （响应迟到时由 _dispatch 消费）。这条消息若照样发出，server 会真的执行
+        工具而模型只看到"超时"——副作用白跑一遍；清掉它，writer 跳过不发出。
+        同时解决 pending 泄漏：被跳过的请求永远不会有响应来 pop 它。
+        """
+        pending = self._pending_requests.get(request_id)
+        if pending is None or not pending.result_future.done():
+            return False
+        del self._pending_requests[request_id]
+        return True
+
     def _raise_if_failed(self) -> None:
         """连接已断（fail_all 来过）之后，新发信一律直接失败，不往死连接上写。"""
         failure = self._failure
@@ -171,13 +185,16 @@ class _JsonRpcEngine:
         响应真的来了再被消费掉，不必担心悬挂（响应消息没匹配到 id 就进 `_dispatch` 兜底）。
         """
         self._raise_if_failed()
+        # writer 检查放在登记 pending 之前：transport 未连接时不该留一条
+        # 永远不会有响应的脏记录（connect 流程保证 bind_writer 先发生，
+        # 这里只是让错误路径也不留垃圾）。
+        if self._writer is None:
+            raise RuntimeError("transport 未连接：先 bind_writer")
         request_id = self._take_id()
         result_future: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
         self._pending_requests[request_id] = _PendingRequest(
             result_future=result_future, method_name=method_name
         )
-        if self._writer is None:
-            raise RuntimeError("transport 未连接：先 bind_writer")
         self._writer(_build_request(method_name, params, request_id))
         return await result_future
 
@@ -265,12 +282,17 @@ class StdioTransport:
         self,
         on_message: Callable[[Mapping[str, Any]], None],
         on_disconnect: Callable[[Exception], None],
+        should_send: Callable[[int], bool] | None = None,
     ) -> Callable[[Mapping[str, Any]], None]:
         """spawn 子进程、接好管道，返回发送函数（交给配对的 `bind_writer`）。
 
         之后每收到一条消息调 on_message、连接断（进程退出 / EOF）调
         on_disconnect。on_disconnect 可能被调多次（watch 和 reader 各报一次），
         实现必须幂等。spawn 失败是启动错误：直接抛，不调 on_disconnect。
+
+        `should_send` 收下不用：stdio 的 send 是同步写入，入队即发出，不存在
+        HTTP 那种"已入队未发出"的窗口。签名与 HttpTransport 对称是为了让
+        McpClient 不用分类型接线。
         """
         self._on_message = on_message
         self._on_disconnect = on_disconnect
@@ -405,6 +427,7 @@ class HttpTransport:
     _on_disconnect: Callable[[Exception], None] | None = field(
         default=None, init=False, repr=False
     )
+    _should_send: Callable[[int], bool] | None = field(default=None, init=False, repr=False)
     _writer_task: asyncio.Task[None] | None = field(default=None, init=False, repr=False)
     _outbox: asyncio.Queue[Mapping[str, Any]] = field(init=False, repr=False)
 
@@ -412,14 +435,20 @@ class HttpTransport:
         self,
         on_message: Callable[[Mapping[str, Any]], None],
         on_disconnect: Callable[[Exception], None],
+        should_send: Callable[[int], bool] | None = None,
     ) -> Callable[[Mapping[str, Any]], None]:
         """建 httpx client、起写队列任务，返回发送函数（交给配对的 `bind_writer`）。
 
         之后每收到一条消息调 on_message、网络断（HTTP 错误）调 on_disconnect。
         on_disconnect 可能被调多次（每次 POST 失败都报一次），实现必须幂等。
+
+        `should_send` 是发送前检查：消息入队后、POST 之前调用，返回 False 的
+        跳过不发出。等待的间隙里调用方可能已经超时放弃——已放弃的请求照发
+        等于让 server 白执行一遍（模型看到的是"超时"，会换参数重试）。
         """
         self._on_message = on_message
         self._on_disconnect = on_disconnect
+        self._should_send = should_send
         # 60s 是网络层的硬上限；真正的工具超时由 registry 按 tool_timeout_s 包
         # asyncio.wait_for，到这里时调用已经被取消了。
         self._client = httpx.AsyncClient(timeout=httpx.Timeout(60.0))
@@ -443,6 +472,12 @@ class HttpTransport:
         assert self._client is not None  # connect() 里先建 client 再起这个任务
         while True:
             message = await self._outbox.get()
+            # 发送前检查：排队等 POST 的间隙里调用方可能已超时放弃。放弃的
+            # 请求不再发出（server 不会白执行）；通知（无 id）永远发。
+            if "id" in message and self._should_send is not None:
+                if not self._should_send(message["id"]):
+                    log.info("[mcp] 已放弃的请求不发出：id=%s", message["id"])
+                    continue
             try:
                 response = await self._client.post(self.url, json=message, headers=headers)
             except httpx.HTTPError as exc:
@@ -553,6 +588,7 @@ class McpClient:
         send = await self._transport.connect(
             on_message=self._engine._dispatch,
             on_disconnect=self._engine.fail_all,
+            should_send=lambda request_id: not self._engine.drop_abandoned(request_id),
         )
         self._engine.bind_writer(send)
         # initialize 请求带 protocolVersion；server 会回它实际使用的版本。

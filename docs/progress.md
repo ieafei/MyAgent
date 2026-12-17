@@ -15,7 +15,7 @@
 
 | 项 | 值 |
 |---|---|
-| 当前阶段 | M1–M11 和 M12 会话管理已完成。§8.5 已补 Shell 敏感路径遮挡、fetch 目标和重定向检查。[架构评审 v2](architecture-review.md)（2026-12-17 全量重评）已定稿，A 阶段数据保护、B1 执行语义、B2 context 预算、B3 memory 生命周期已完成，下一批为 B4 MCP 生命周期 |
+| 当前阶段 | M1–M11 和 M12 会话管理已完成。§8.5 已补 Shell 敏感路径遮挡、fetch 目标和重定向检查。[架构评审 v2](architecture-review.md)（2026-12-17 全量重评）已定稿，A 阶段数据保护与 B1–B4 重构全部完成，进入[特性学习阶段](architecture-review.md)（context engineering、memory、multi agent） |
 | 入口 | `agentlab` 或 `python -m agentlab.cli`，支持交互和单次任务。用 `-l`、`--resume [ID]`、`--fork [ID]`、`--archive`、`--unarchive`、`--delete` 管理会话 |
 | 工具 | 8 个内置工具（5 个文件工具、shell、fetch、save_memory），另可加载 stdio / HTTP MCP 工具。Shell 使用命令策略、按需确认与 bwrap。当前 `--sandbox read-only` 仅约束 Shell |
 | 提示词 | CLI 启动时组合通用指令、AGENTS.md、技能和记忆。每次任务重建客户端、工具注册表和 Agent。同一 REPL 的提示词尚未逐轮刷新 |
@@ -1407,9 +1407,9 @@ shell.py 执行前先查策略：`forbidden` 直接拒（带原因）、`allow` 
 | B1 | 执行语义：主循环按停止原因与步数决策；空流与结束依据缺失不执行工具；会话坏行与审批文案顺手修 | 2026-12-17 完成，验证见 5.2 |
 | B2 | context 预算：每次请求前检查预算（闸门从"进场一次"变"每轮都在"） | 2026-12-17 完成，验证见 5.3 |
 | B3 | memory 生命周期：REPL 逐轮刷新提示词与记忆 | 2026-12-17 完成，验证见 5.4 |
-| B4 | MCP 生命周期：排队项发送前检查取消；已发送超时只报"结果未知" | 待实施 |
+| B4 | MCP 生命周期：排队项发送前检查取消；已发送超时只报"结果未知" | 2026-12-17 完成，验证见 5.5 |
 
-B2/B3 完成后进入特性学习阶段（context engineering、memory、multi agent），见[评审 v2 §5](architecture-review.md)。
+B1–B4 全部完成，重构收尾。下一步进入特性学习阶段（context engineering、memory、multi agent），见[评审 v2 §5](architecture-review.md)。
 
 ### 5.1 A 阶段实测（v1 批次，2026-12-15 至 2026-12-16）
 
@@ -1529,6 +1529,32 @@ $ printf '请调用 save_memory 工具，把「用户最喜欢的颜色是蓝色
 
 第二轮直接答出蓝色（v1 复现 `[False, True]` 的 False 半边，现已为 `[True, True]`）。`ruff check agentlab` + `mypy agentlab` 全绿。
 
+### 5.5 B4 MCP 生命周期实测（2026-12-17）
+
+**P0-2 · 排队中取消不再发出，已发送超时只报"结果未知"**　[MCP 配对引擎](../agentlab/tools/mcp_client.py) 新增 `_JsonRpcEngine.drop_abandoned`：writer 发送前调用，调用方已经放弃（`result_future` done，超时或用户取消都算）的请求清出 pending 并回报——writer 跳过不发出。接线：`McpClient.connect` 把它作为 `should_send` 回调传给 transport，`HttpTransport._write_loop` POST 前检查（通知无 id 永远发）；stdio 的 send 是同步写入、无排队窗口，收下参数不用（对称签名免分叉）。顺带解决两处残留：被跳过的请求永远等不到响应、pending 记录泄漏；`fail_all` 清空 pending 后队列残留同样全部跳过。工具超时文案从"请缩小范围或换个方式再试"改为"结果未知，请先确认现状，再决定是否重试"——不诱导模型对同一件事再执行一遍。
+
+对齐 codex 语义：超时从不重试，错误文本交给模型判断；"未发送 / 已发送"的精确区分报告未做——调用方超时离开后无人接收，且"结果未知"文案对两种情形都诚实，为罕见场景加跨层状态机属过度设计。
+
+离线（`/tmp/verify_b4.py`，假 HTTP MCP server 挂起首个 tools/call 的 POST），评审验收场景本身：
+
+```text
+server 收到的 tools/call id 序列：[2]          ← 只有第一个，已放弃的 id 3 没发出
+已放弃的请求不再发出：True
+关闭后在途、待发、后台任务归零：True
+```
+
+真实端到端（临时工作区 + stdio 假 MCP server 的 echo 工具，验证 connect 签名改动未破坏 stdio 路径）：
+
+```text
+› · 第 1 步
+  ↳ mcp__fake__echo {"message": "b4-check"}
+    ✓ mcp__fake__echo · 8 字符
+· 第 2 步
+调用成功，返回内容是 `b4-check`，与传入的 message 一致……
+```
+
+`ruff check agentlab` + `mypy agentlab` 全绿。
+
 ### M1 验收清单（8 项全部有真实证据）
 
 证据来源：2026-11-20 的 4 个集成测试（真实 DeepSeek 服务），不再只来自 `MockTransport`。
@@ -1635,6 +1661,7 @@ M2 进展：`tools/base.py` ✅（3.6）→ `registry.py` ✅（3.11）→ `buil
 | 2026-12-17 | **B1 执行语义（本提交）**：主循环只有 `tool_use` 才执行工具，最后一步拒绝本批（P0-1）；流式解析用 `saw_done` / `received_any_choice` 区分"流坏在半路"与"完整收尾"（P1-1，`StopReason` 新增 `incomplete`）；调用 ID 空/重复拒绝执行；`end_turn`/`max_tokens`/`refusal` 带调用块时丢弃调用块只留文本入历史（否则 assistant(tool_calls) 无 tool 结果 = 非法历史）。顺手修：会话坏行（顶层形状 + ts）只跳一行不崩溃、system prompt 审批文案对齐实际语义。验证见 §5.2；ruff + mypy 全绿 |
 | 2026-12-17 | **B2 context 预算（本提交）**：`fit` 改名 `compact`（`FitResult` → `CompactionResult`），检查点从 `Agent.run` 入口移到循环内——每轮发请求前检查预算，超了才压（幂等）；压缩与丢弃的保护区拆开——压缩是无损的，覆盖全部工具消息包括最近几条；丢弃才是破坏性的，仍护住 system 与最近 8 条。入口检查删除（第一轮循环门口的检查等价且能看到 system prompt）。边界：收工前被压的超大回填以压缩版落盘，靠 output_archive 读回。验证见 §5.3；ruff + mypy 全绿 |
 | 2026-12-17 | **B3 memory 生命周期（本提交）**：system prompt 第四段（记忆）从 CLI 入口挪到装配层 `_build_system_prompt` 每轮 run 重读重拼——save_memory 写盘后同一 REPL 下一轮立即可见；`_Options.system` 只含进程期固定的前三段；memory 读写路径同层。验证见 §5.4；ruff + mypy 全绿 |
+| 2026-12-17 | **B4 MCP 生命周期（本提交）**：`_JsonRpcEngine.drop_abandoned` 供 HTTP writer 发送前检查——排队期间调用方超时/取消的请求清出 pending、跳过不发出（server 不再白执行）；`McpClient.connect` 以 `should_send` 回调接线，stdio 收下不用（同步写入无排队窗口）；被跳过的请求顺带清出 pending 簿（原会泄漏），`fail_all` 后队列残留同样跳过；工具超时文案改为"结果未知，请先确认现状"，不诱导重试。验证见 §5.5；ruff + mypy 全绿 |
 
 ### 2026-11-18 的两条调整
 
@@ -1655,7 +1682,7 @@ M2 进展：`tools/base.py` ✅（3.6）→ `registry.py` ✅（3.11）→ `buil
 
 ## 7. 已知问题
 
-新增风险、触发条件及验收方式见[评审 v2](architecture-review.md)。同名归档和同批编辑已在 A 阶段处理，最后一步执行工具与空流误判已在 B1 修复，逐请求预算已在 B2 落地，记忆逐轮刷新已在 B3 完成。下一批（B4）是 MCP 排队超时后补发。
+新增风险、触发条件及验收方式见[评审 v2](architecture-review.md)。同名归档和同批编辑已在 A 阶段处理，最后一步执行工具与空流误判已在 B1 修复，逐请求预算已在 B2 落地，记忆逐轮刷新已在 B3 完成，MCP 排队超时后补发已在 B4 修复。评审 v2 四个批次全部落地。
 
 | 问题 | 影响 | 处理 |
 |---|---|---|

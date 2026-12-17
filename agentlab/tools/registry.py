@@ -184,9 +184,12 @@ class ToolRegistry:
             # 意料之中的坏输入，消息本身就能指导模型换条路。
             return ToolResult.fail(str(exc))
         except TimeoutError:
+            # 超时只说明"没等到结果"，不说明"没执行"——请求可能已经送达并生效。
+            # 所以文案是"结果未知 + 先确认现状"，而不是"换个方式再试"：
+            # 后者会诱导模型对同一件事再执行一遍（MCP 工具尤其危险）。
             return ToolResult.fail(
-                f"{name} 执行超时（超过 {limit:g} 秒），已放弃本次调用。"
-                "请缩小范围或换个方式再试。"
+                f"{name} 执行超时（超过 {limit:g} 秒），已放弃等待。"
+                "请求可能已经执行也可能没有，结果未知；请先确认现状，再决定是否重试。"
             )
         except Exception:
             # 我们的 bug：模型看了堆栈也没用，日志里留 traceback，回填一句能继续的话。
