@@ -1,7 +1,7 @@
 """文件：大输出的副本。
 
 工具结果进 prompt 前会被砍两次：工具自己按类型砍一次（`shell` 16000、`fetch` 12000），
-registry 再按 `max_chars` 砍一次（24000），最后 `context.compact()` 为了塞进预算，会把早期工具
+注册表按 max_chars 截断（默认 24000 字符），最后上下文压缩会把工具
 结果压到 300 字符。前两次是"少给一点"，第三次是"几乎不给"——而模型往往正要回头核对某个
 长输出里的细节，它只能重新调一次工具，重新花一遍 token。
 
@@ -52,7 +52,7 @@ class OutputArchive:
     def __init__(self, root: str | Path, *, directory: Path = OUTPUT_ARCHIVE_DIRNAME) -> None:
         self.root = Path(root).expanduser().resolve()
         self.directory = self.root / directory
-        self._prune_expired()  # 每次 run 开头清一次（assemble 每 run 都新建实例）
+        self._prune_expired_archives()  # 每次 run 开头清一次（assemble 每 run 都新建实例）
 
     def _is_safe_directory(self) -> bool:
         """只在工作区的真实子目录操作，拒绝含链接或回退到上级的存档路径。"""
@@ -62,14 +62,14 @@ class OutputArchive:
             and self.directory.resolve() == self.directory
         )
 
-    def write(self, text: str, *, label: str = "output") -> str | None:
+    def write_output(self, text: str, *, label: str = "output") -> str | None:
         """写一份副本，返回相对工作区的路径；写不进去返回 `None`。
 
         写不进去不是致命错误：调用方照常把（截断后的）结果交给模型，只是失去了"全文
         还能读回来"这个好处。磁盘满、工作区只读都会走到这里，那时用户更关心的是
         "任务还能不能继续"，而不是"副本有没有落成"。
         """
-        path = self.directory / self._name(text, label)
+        path = self.directory / self._build_archive_filename(text, label)
         try:
             if not self._is_safe_directory():
                 return None
@@ -93,14 +93,14 @@ class OutputArchive:
             return None
         return path.relative_to(self.root).as_posix()
 
-    def _prune_expired(self) -> None:
+    def _prune_expired_archives(self) -> None:
         """只清理过期且内容仍与文件名哈希匹配的副本。用户修改过的文件留在原处。"""
         try:
             if not self._is_safe_directory() or not self.directory.is_dir():
                 return
             candidates = list(self.directory.iterdir())
-        except (OSError, RuntimeError) as exc:
-            log.warning("[output_archive] 无法检查存档目录：%s", exc)
+        except (OSError, RuntimeError) as caught_error:
+            log.warning("[output_archive] 无法检查存档目录：%s", caught_error)
             return
         deadline = time.time() - ARCHIVE_MAX_AGE_DAYS * 86400
         for path in candidates:
@@ -122,10 +122,10 @@ class OutputArchive:
                     and current.st_mtime < deadline
                 ):
                     path.unlink()
-            except OSError as exc:
-                log.warning("[output_archive] 清理 %s 失败：%s", path, exc)
+            except OSError as caught_error:
+                log.warning("[output_archive] 清理 %s 失败：%s", path, caught_error)
 
-    def _name(self, text: str, label: str) -> str:
+    def _build_archive_filename(self, text: str, label: str) -> str:
         """`<工具名>-<内容哈希前 8 位>.txt`：复用时另行确认内容。"""
         digest = hashlib.sha1(text.encode("utf-8")).hexdigest()[:8]
         safe_label = _UNSAFE.sub("-", label).strip("-") or "output"

@@ -102,7 +102,7 @@ class ResponseFormatError(LLMError):
     """
 
 
-def error_from_status(
+def _http_status_to_error(
     status: int,
     body: str = "",
     *,
@@ -204,5 +204,4 @@ __all__ = [
     "ResponseFormatError",
     "ServerError",
     "StreamChunk",
-    "error_from_status",
 ]

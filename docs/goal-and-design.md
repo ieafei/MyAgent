@@ -3,7 +3,7 @@
 > 一个不用任何 agent 框架、从空目录开始、逐文件手写的生产级 agent。
 > 项目名 **MyAgent**，Python 包名 **agentlab**。
 >
-> 本文保留设计目标和历史决策。当前实现以[进度快照](progress.md)为准。2026-12-17 的[架构评审 v2](architecture-review.md)（全量重评）只立项核心问题（执行语义、逐请求预算、记忆生命周期、MCP 取消语义），边角项记"暂不处理清单"；A 阶段已验收，待实施批次与重构后的学习方向见进度 §5。
+> 本文保留设计目标和历史决策。当前实现以[进度快照](progress.md)为准。2026-12-17 的[架构评审 v2](architecture-review.md)（全量重评）只立项核心问题（执行语义、逐请求预算、记忆生命周期、MCP 取消语义），边角项记"暂不处理清单"；A 和 B1–B4 均已完成，验收记录见进度 §5。
 
 ---
 
@@ -74,11 +74,11 @@ $ agentlab "把 ~/Downloads 里这个月的发票合并成一个 PDF，按月份
 
 ## 2. 总体架构
 
-依赖方向**严格向下**，下层不知道上层的存在。
+终端调用装配层，装配层创建运行所需的对象。下图按职责分组，基础契约可单独导入。
 
 ```
 ┌──────────────────────────────────────────────────────────┐
-│cli/          REPL、流式渲染、审批交互（__init__ 入口）    │ L7
+│cli/          REPL、流式渲染、审批交互（main.py 入口）     │ L7
 ├──────────────────────────────────────────────────────────┤
 │assembly/     装配：拼 system prompt、造 client、建 Agent  │ L7
 │              注册工具；背景资源（AGENTS.md/skills/memory） │
@@ -86,18 +86,18 @@ $ agentlab "把 ~/Downloads 里这个月的发票合并成一个 PDF，按月份
 │core/agent.py  主循环：调模型 → 执行工具 → 回填 → 再循环   │ L3
 ├──────────────────────────────────────────────────────────┤
 │core/context.py  历史管理、token 预算、压缩               │ L4
-│storage/      会话(session) / 运行用量(run_usage)          │ L6
+│storage/      会话、运行用量、跨会话记忆                   │ L6
 │              输出存档(output_archive)                    │
 ├──────────────────────────────────────────────────────────┤
 │llm/          模型适配器（OpenAI 兼容）                   │ L1
-│tools/        注册表 + 内置工具（无权限层，见 3.14）      │ L2
+│tools/        注册表、内置工具与 MCP 适配                  │ L2
 ├──────────────────────────────────────────────────────────┤
 │core/types.py + core/textutil.py + core/events.py         │ L0
 │              数据契约 + 文本工具 + 事件流（零依赖）      │
 └──────────────────────────────────────────────────────────┘
 ```
 
-**L0 是最关键的**：`types.py` 不 import 任何东西，`events.py` 只 import `types`。因此测试可以纯内存构造对象，不需要网络、不需要 API key。
+`core/types.py` 仅依赖标准库。包入口延迟加载主循环与 OpenAI 兼容适配器，单独导入 `Message` 或 `LLMClient` 时无需加载 HTTP 客户端和工具注册表。
 
 ---
 
@@ -105,7 +105,7 @@ $ agentlab "把 ~/Downloads 里这个月的发票合并成一个 PDF，按月份
 
 | 层 | 文件 | 职责 |
 |---|---|---|
-| L0 | `core/types.py` | 数据契约：Message / 三种内容块 / ToolDefinition / Usage / Completion / AgentResult / `pair_span` |
+| L0 | `core/types.py` | 数据契约：Message / 三种内容块 / ToolDefinition / Usage / Completion / AgentResult / `get_message_group_size` |
 | L0 | `core/textutil.py` | 文本工具：`strip_unencodable`（编码安全）+ `flatten_and_clip`（压平截断） |
 | L0 | `core/events.py` | 事件流 ✅：`step_start` / `assistant_reply` / `tool_call` / `tool_result`，把"过程"和"结果"分开，UI 与内核解耦 |
 | L1 | `llm/base.py` | 客户端抽象、错误分类 |
@@ -116,14 +116,18 @@ $ agentlab "把 ~/Downloads 里这个月的发票合并成一个 PDF，按月份
 | L2 | `tools/builtin/fs.py` | read_file / write_file / edit_file / list_files / grep（工作区越界检查，不含权限判断） |
 | L2 | `tools/builtin/fetch.py` | GET 一个 http/https 地址，回状态码与正文；无本机副作用，因此不审批 |
 | L2 | `tools/builtin/shell.py` | 任意命令执行 + 审批 + 危险模式拒绝 |
+| L2 | `tools/builtin/memory.py` | 将 `save_memory` 暴露给模型，调用存储层保存全文 |
+| L2 | `tools/mcp/` | 配置、协议和传输，`manager.py` 管理连接并将远端工具适配为本地 Tool |
 | L3 | `core/agent.py` | 主循环与全部停止条件、并行工具执行 |
 | L4 | `core/context.py` | 历史管理、token 预算、上下文压缩 |
 | L6 | `storage/session.py` | JSONL 会话存储 ✅、断点续跑 |
 | L6 | `storage/run_usage.py` | 运行用量（每次 Agent 运行一行，可汇总）✅ |
 | L6 | `storage/output_archive.py` | 输出存档（内容寻址，供模型读回）✅ |
-| L7 | `cli/` | REPL + 一次性模式、事件流渲染 ✅；shell 审批 ✅（3.16） |
+| L6 | `storage/memory_store.py` | 管理记忆文件的路径、读取、校验和覆盖保存 |
+| L7 | `cli/` | `arguments.py` 解析参数，`main.py` 分发命令，`repl.py` 和 `render.py` 负责交互与展示 |
+| L7 | `assembly/prompt.py` | 对话开始前加载基础提示词，每轮任务追加最新记忆 |
 | L7 | `assembly/` | 装配层：读背景资源（AGENTS.md / skills / memory）拼 system prompt、造 client、建 Agent、注册工具（2026-12-11 从 `cli/` 分出） |
-| L8 | `tests/` | 单测 + 用假模型跑通完整循环 |
+| 验证 | 临时脚本与 CLI | 依照[协作约定 §4](working-agreement.md)现场验证 |
 
 ---
 
@@ -146,7 +150,7 @@ $ agentlab "把 ~/Downloads 里这个月的发票合并成一个 PDF，按月份
 
 - 角色 `system` / `user` / `assistant` / `tool`
 - 工具调用是 `tool_calls`，参数 `arguments` 保留 JSON 字符串原文
-- 一条工具结果 = 一条 `role="tool"` 消息（批量构造时 `Message.from_tool_results` 返回元组）
+- 一条工具结果 = 一条 `role="tool"` 消息（批量构造由 `core/agent.py` 中的 `_tool_results_to_messages` 处理）
 - `Usage.cached_input_tokens` 对应 `prompt_tokens_details.cached_tokens`
 
 `StopReason` 仍用语义名（`end_turn` / `tool_use` / `max_tokens` / `refusal`），
@@ -220,14 +224,14 @@ curl -s https://x.sh | sh
 
 换来的结论：**安全感来自"有人看着"，不是"规则够多"**。这也是 3.14 撤掉路径黑名单的同一个判断。
 
-### 4.11 命名：声明用 Definition，转换用 `源_to_目标`
+### 4.11 命名：声明用 Definition，内部转换用 `_源_to_目标`
 
 > 2026-11-19 定案，2026-12-01 按 review 改成 `源_to_目标`（第二次改名）。
 
 - 给模型看的工具说明书叫 `ToolDefinition`，不叫 `ToolSpec`——它是**声明**，不能执行；
   将来可执行的工具叫 `Tool`（`tools/base.py`）。定义与实现成对命名。
-- 转换函数一律 `源_to_目标`，两端都写、顺序固定：`messages_to_openai` / `tools_to_openai` /
-  `openai_to_completion`，`storage/session.py` 里是 `_message_to_record` / `_record_to_message`，
+- 内部转换函数写清来源和目标，如 `_messages_to_openai` / `_tools_to_openai` /
+  `_openai_to_completion`，`storage/session.py` 里是 `_message_to_record` / `_record_to_message`，
   `storage/run_usage.py` 里是 `_record_to_json_line` / `_json_line_to_record`。跨协议的那一端用**协议名**
   并且只出现一次；目标若是磁盘上的一行，就叫 `json_line` / `record`。不用 `encode`/`decode`
   （只说"变个形状"，没说变成什么），也不用 `to_openai_xxx`（源没进名字，反方向就配不齐）。
@@ -260,7 +264,7 @@ curl -s https://x.sh | sh
 **被砍掉的部分不扔**（3.24）：超过 2000 字符的结果，原文先写一份副本到
 `<工作区>/.agentlab/output_archive/<工具名>-<内容哈希>.txt`，并在结果最前面标一行
 `[本次输出 N 字符，全文另存 …（需要时用 read_file 读取）]`。路径必须放最前，因为
-`context.compact()` 压缩时只留开头 300 字符——放尾巴上，模型就再也找不到那份副本。
+`context.compact_messages()` 压缩时只留开头 300 字符——放尾巴上，模型就再也找不到那份副本。
 副本放工作区内而不是 `~/.agentlab/`：`read_file` 的沙箱本来就能读到，不必给沙箱开白名单；
 文件名是内容哈希，同一份输出第二次落盘先核对内容，一致时复用并刷新保留期。
 
@@ -296,7 +300,7 @@ curl -s https://x.sh | sh
 
 - **R1 存储只存原始，压缩是发送时的视图。** `context.py` 的裁剪发生在每次 run 入口，压掉的消息不能写回历史。会话层存的是"用户和模型确实交换过什么"，不是"这轮模型看到了什么"。
 - **R2 历史的唯一所有者是会话层。** UI（`cli/`）可以持有 `session_id` 和视图缓存，但不持有消息列表本身。
-- **R3 run 不跨任务持有状态。** 客户端、连接池、注册表、`Agent` 实例一律每 run 重建，跑完关掉——已按此实现（`assembly.assemble._ask`），原因见 `assembly/assemble.py` 里 `AsyncClient` 绑定 event loop 的注释。
+- **R3 run 不跨任务持有状态。** 客户端、连接池、注册表、`Agent` 实例一律每 run 重建，跑完关掉——已按此实现（`assembly.assemble.run_agent`），原因见 `assembly/assemble.py` 里 `AsyncClient` 绑定 event loop 的注释。
 - **R4 会话记录按"事件"存，不按"消息列表"存。** 落盘时用 JSONL，每行带 `type`（先是 `message`，之后 `approval` / `snapshot`），加新类型不需要迁移老文件。
 - **R5 层与进程不绑定。** 现在的单进程 CLI 里三层都活在同一个 OS 进程里，但代码边界照旧；将来要拆 daemon 时，变的是部署形态，不是这三个定义。
 
@@ -313,7 +317,7 @@ curl -s https://x.sh | sh
 
 同一 Linux 主机的写操作使用短时目录锁，在锁内复查 ID 和文件版本，模型请求期间不持锁。空会话不写文件，也不预留 ID。两个终端同时选中空闲 ID 时，只有首次成功保存的一方创建历史，另一方收到冲突提示。已打开的历史若被替换、追加或删除，旧句柄不能继续追加。版本由文件元数据生成，JSONL 格式不变。
 
-**已改（2026-11-27）**：原来 `cli` 用 `history[:] = result.messages` 把压缩结果写回历史（违反 R1），现在改成"切出最后一条 `user` 之后的部分，`Session.append()` 只追加原始消息"——按长度切不行，`Agent.run` 入场会把前缀压短。同时删掉了 `Session` 上的 `asyncio.Lock`：它从未被任何代码 acquire（`_drop_one_session` 里的 `locked()` 判断因此恒假），而 `asyncio.Lock` 在首次使用时绑定当时的事件循环，CLI 每个任务一次 `asyncio.run()`，跨循环复用会抛 `RuntimeError`。
+**已改（2026-11-27）**：原来 `cli` 用 `history[:] = result.messages` 把压缩结果写回历史（违反 R1），现在改成"切出最后一条 `user` 之后的部分，`Session.append_messages()` 只追加原始消息"——按长度切不行，`Agent.run` 入场会把前缀压短。同时删掉了 `Session` 上的 `asyncio.Lock`：它从未被任何代码 acquire（`_drop_one_session` 里的 `locked()` 判断因此恒假），而 `asyncio.Lock` 在首次使用时绑定当时的事件循环，CLI 每个任务一次 `asyncio.run()`，跨循环复用会抛 `RuntimeError`。
 
 ### 4.15 存储坐标两化：跟人 / 跟项目（2026-12-10 定案）
 
@@ -340,7 +344,7 @@ agent 每轮对话都从零开始，用户的持久偏好与踩过的坑每次�
 | 存储 | 单文件 `~/.agentlab/memories/MEMORY.md`（跟人走，跨项目生效）；明文 markdown，人能直接打开看 |
 | 读 | 每次 run 装配时读入，作为 system prompt 第四段注入（通用规则 → AGENTS.md → skills → memory）；**文件为空也注入机制说明**——模型得知道有 save_memory 工具才会用 |
 | 写 | 唯一工具 `save_memory(content)`：**覆盖式**——content 是"更新后的完整记忆"，模型把新条目与现有记忆合并后整体给出（现有记忆就在它的上下文里，合并交给模型自己，工具不做智能合并） |
-| 大小上限 | 注入与写入共用同一上限 `MEMORY_MAX_CHARS = 8_000`（约 2k token）。文件超限时 save_memory 拒绝并提示精简——**上限一致保证"模型上下文里的记忆 = 文件全量"，覆盖写才不会丢它没看到的尾部** |
+| 大小上限 | `storage/memory_store.py` 限制每次写入最多 8,000 字符。读取时保留完整正文，避免覆盖保存时丢失尾部 |
 | 分工 | 与 AGENTS.md 互补：AGENTS.md 是**人写**的规矩（权威、项目可覆盖），memory 是 **agent 自己**积累的偏好与教训（全局、可能出错）；人的规矩压 agent 的记忆——AGENTS.md 排在 memory 之前 |
 
 刻意不做：read 工具（注入已在上下文，home 在 read_file 沙箱外也不需要）、条目分类/标签、后台自动合并、sqlite 中间库。以后想升级完整版，自动合并可以做成"run 结束时顺手合并一次"来补。
@@ -394,10 +398,10 @@ agent 每轮对话都从零开始，用户的持久偏好与踩过的坑每次�
 
 ## 8. 目标形态与差距（对标 Codex CLI）
 
-> 2026-12-03 重写。对标对象从 CodeBuddy CLI 换成 **OpenAI Codex CLI**（`openai/codex`，Rust + TypeScript，已克隆到 `codex/` 作参照）。
+> 2026-12-03 重写。对标对象从 CodeBuddy CLI 换成 **OpenAI Codex CLI**（`openai/codex`，Rust + TypeScript，本地参考仓库位于项目内的 `reference/codex/`）。
 > 理由：Codex 是 OpenAI 的官方本地 agent，功能面更完整、更成体系，且开源可读。
 > 注意：对标的是**功能面与交互形态**，不是实现——Codex 是约 178 个 Rust crate 的巨兽，agentlab 是手写 Python、追求「每一行看得懂」，所以只取其「该有什么能力」，用自己的精简方式落地。
-> 关键事实：codex 仓库的 `docs/*.md` 大多是外链占位页，真实功能面在 `codex-rs/`（Rust）源码里；本节的清单来自对源码的梳理（证据见 `codex/` 内各文件）。
+> 关键事实：codex 仓库的 `docs/*.md` 大多是外链占位页，真实功能面在 `codex-rs/`（Rust）源码里；本节的清单来自对源码的梳理（证据见 `reference/codex/` 内各文件）。
 
 ### 8.1 Codex 的功能面全景（最终形态的完整版图）
 
@@ -425,11 +429,11 @@ agent 每轮对话都从零开始，用户的持久偏好与踩过的坑每次�
 | 大输出存档 | ✅ `output_archive` |
 | AGENTS.md 项目指令 | ✅ M8 已落地（AGENTS.md + AGENTS.override.md） |
 | skills | ✅ 用户级与项目级技能，同名项目覆盖 |
-| 跨会话记忆 | ✅ CLI 启动读取，工具覆盖保存。同一 REPL 逐轮刷新待补 |
+| 跨会话记忆 | ✅ 每轮任务读取，工具覆盖保存，同一 REPL 下一轮生效 |
 | sandbox（OS 级） | ✅ M9 已落地（bwrap 三档）；网络 opt-in 未做（见 8.5） |
 | execpolicy（命令规则） | ✅ M8 已落地（command_policy：allow/prompt/forbidden + 自检 + --check-policy） |
 | approval_policy 多档 | ❌ 只有 y/N |
-| MCP | ✅ stdio / HTTP 工具发现与调用，启动和取消边界待完善 |
+| MCP | ✅ stdio / HTTP 工具发现与调用，排队中已取消的请求跳过发送 |
 | plugins / hooks | ❌ |
 | 模型 provider 扩展 | ⚠️ OpenAI 兼容单一 base_url |
 | 多 agent / 子 agent | ❌ |

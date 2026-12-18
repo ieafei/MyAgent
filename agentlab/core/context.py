@@ -23,7 +23,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
-from .types import ContentBlock, Message, ToolCallBlock, ToolResultBlock, pair_span
+from .types import ContentBlock, Message, ToolCallBlock, ToolResultBlock, get_message_group_size
 
 DEFAULT_BUDGET_TOKENS = 24_000
 """单次请求的输入预算。给输出和工具往返留出余量，24k 约等于 4.8 万字符。"""
@@ -43,17 +43,17 @@ def estimate_tokens(text: str) -> int:
     return len(text) // 2 + 1
 
 
-def estimate_messages(messages: Sequence[Message]) -> int:
+def estimate_message_tokens(messages: Sequence[Message]) -> int:
     """粗估一组消息的 token 总数。"""
     total = 0
     for message in messages:
         total += _PER_MESSAGE_OVERHEAD
         for block in message.content:
-            total += estimate_tokens(_block_text(block))
+            total += estimate_tokens(_extract_block_text(block))
     return total
 
 
-def _block_text(block: ContentBlock) -> str:
+def _extract_block_text(block: ContentBlock) -> str:
     """取一个内容块里真正进 prompt 的文本。"""
     if isinstance(block, ToolResultBlock):
         return block.content
@@ -64,7 +64,7 @@ def _block_text(block: ContentBlock) -> str:
 
 @dataclass(frozen=True, slots=True)
 class CompactionResult:
-    """一次上下文压缩的结果。`changed` 为 False 时输入原样返回。"""
+    """一次上下文压缩的结果。`has_changes` 为 False 时输入原样返回。"""
 
     messages: list[Message]
     before_tokens: int
@@ -75,11 +75,11 @@ class CompactionResult:
     """被整条丢弃的消息条数。"""
 
     @property
-    def changed(self) -> bool:
+    def has_changes(self) -> bool:
         return self.squeezed > 0 or self.dropped > 0
 
 
-def compact(
+def compact_messages(
     messages: Sequence[Message],
     *,
     max_tokens: int = DEFAULT_BUDGET_TOKENS,
@@ -94,38 +94,38 @@ def compact(
       是当前任务现场，永不牺牲。
 
     不修改入参：返回的永远是新的 list（消息本身不可变，可以安全共享）。
-    实在塞不下就停在预算之上——和 `session.trim()` 一样，宁可超，不做破坏性的裁剪。
+    实在塞不下就停在预算之上——和 `session.trim_messages()` 一样，宁可超，不做破坏性的裁剪。
     """
-    before_tokens = estimate_messages(messages)
+    before_tokens = estimate_message_tokens(messages)
     if before_tokens <= max_tokens:
         return CompactionResult(list(messages), before_tokens, before_tokens, 0, 0)
 
     fitted_messages = list(messages)
     # system 永远在头上（对话前提）；压缩不设保护区，丢弃才护住最近现场。
-    head = 1 if fitted_messages and fitted_messages[0].role == "system" else 0
+    first_history_index = 1 if fitted_messages and fitted_messages[0].role == "system" else 0
 
     squeezed = 0
-    for i in range(head, len(fitted_messages)):
-        compressed = _squeeze_tool_message(fitted_messages[i], tool_keep_chars)
+    for message_index in range(first_history_index, len(fitted_messages)):
+        compressed = _squeeze_tool_message(fitted_messages[message_index], tool_keep_chars)
         if compressed is not None:
-            fitted_messages[i] = compressed
+            fitted_messages[message_index] = compressed
             squeezed += 1
 
     dropped = 0
     # 每次只从 head 删，并用"删完还剩多少"重新判断，而不是把边界跟着左移——
     # 跟着移会在消息很少时把保留区一起吃掉，连 system 都保不住。
     while (
-        estimate_messages(fitted_messages) > max_tokens
-        and len(fitted_messages) - head > keep_recent
+        estimate_message_tokens(fitted_messages) > max_tokens
+        and len(fitted_messages) - first_history_index > keep_recent
     ):
-        span = pair_span(fitted_messages, head)
-        if len(fitted_messages) - head - span < keep_recent:
+        span = get_message_group_size(fitted_messages, first_history_index)
+        if len(fitted_messages) - first_history_index - span < keep_recent:
             break
-        del fitted_messages[head : head + span]
+        del fitted_messages[first_history_index : first_history_index + span]
         dropped += span
 
     return CompactionResult(
-        fitted_messages, before_tokens, estimate_messages(fitted_messages), squeezed, dropped
+        fitted_messages, before_tokens, estimate_message_tokens(fitted_messages), squeezed, dropped
     )
 
 
@@ -133,7 +133,7 @@ def _squeeze_tool_message(message: Message, keep_chars: int) -> Message | None:
     """压缩一条 tool 消息里的工具结果；没有可压的就返回 None。"""
     if message.role != "tool":
         return None
-    blocks = tuple(_squeeze_block(b, keep_chars) for b in message.content)
+    blocks = tuple(_squeeze_block(block, keep_chars) for block in message.content)
     if blocks == message.content:
         return None
     return replace(message, content=blocks)
@@ -152,7 +152,7 @@ __all__ = [
     "DEFAULT_KEEP_RECENT",
     "DEFAULT_TOOL_KEEP_CHARS",
     "CompactionResult",
-    "compact",
-    "estimate_messages",
+    "compact_messages",
+    "estimate_message_tokens",
     "estimate_tokens",
 ]

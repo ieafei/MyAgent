@@ -28,7 +28,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Protocol
 
-from agentlab.core.types import ToolDefinition, ToolResultBlock
+from agentlab.core.types import ToolDefinition
 
 # ---------------------------------------------------------------------------
 # 结果
@@ -57,18 +57,6 @@ class ToolResult:
     def fail(cls, content: str) -> ToolResult:
         """失败的写法。注意它仍是**正常返回**，不是抛异常。"""
         return cls(content=content, is_error=True)
-
-    def to_block(self, tool_call_id: str) -> ToolResultBlock:
-        """转成回填用的内容块。
-
-        tool_call_id 必须来自模型给的那个调用 id：配错 id 时所有数据结构都合法，
-        只有模型会拿着 A 的结果去推理 B，日志里极难发现。
-        """
-        return ToolResultBlock(
-            tool_call_id=tool_call_id,
-            content=self.content,
-            is_error=self.is_error,
-        )
 
 
 class ToolError(Exception):
@@ -130,14 +118,14 @@ class Tool(ABC):
         )
 
     @abstractmethod
-    async def run(self, args: Mapping[str, object]) -> ToolResult:
+    async def run(self, tool_arguments: Mapping[str, object]) -> ToolResult:
         """执行一次调用。
 
         收 Mapping 而不是 **kwargs：参数来自 JSON，键名可以是任意字符串，
         而且校验是针对整个 dict 做的——拆成关键字参数后，错误信息就说不清
         是哪个键出了问题。
 
-        args 进来前已经过 schema 校验，但"类型对"不等于"语义成立"：
+        tool_arguments 进来前已经过 schema 校验，但"类型对"不等于"语义成立"：
         path 是字符串，但那个文件可能不存在。这类判断在 run 里做，用
         ToolResult.fail 返回。
         """
@@ -153,7 +141,7 @@ DEFAULT_MAX_CHARS = 24_000
 DEFAULT_ARCHIVE_CHARS = 2_000
 """超过这么多字符的结果，才值得在落盘前留一份副本。
 
-`context.compact()` 压缩时只留开头 300 字符，所以 2000 以下的输出即使被压，丢的也就一千多
+`context.compact_messages()` 压缩时只留开头 300 字符，所以 2000 以下的输出即使被压，丢的也就一千多
 字符，模型重看一遍犯不着多开一个文件。这个数字是"丢掉会疼"的起点，不是精确阈值。
 """
 
@@ -163,7 +151,7 @@ _ARCHIVE_MARK = "[本次输出 "
 """副本提示语的固定开头，用来认"这段文本已经落过盘"。"""
 
 _ARCHIVE_NOTE = "[本次输出 {chars} 字符，全文另存 {path}（需要时用 read_file 读取）]\n"
-"""提示语固定放在**最前面**：`context.compact()` 压缩时只留开头 300 字符，放尾巴上就没了，
+"""提示语固定放在**最前面**：`context.compact_messages()` 压缩时只留开头 300 字符，放尾巴上就没了，
 模型也就再也找不到那份副本。"""
 
 
@@ -174,14 +162,14 @@ class OutputSink(Protocol):
     （见文件开头两条取舍），它只把"要落盘"这件事委托出去，谁来写由调用方决定。
     """
 
-    def write(self, text: str, *, label: str = "output") -> str | None: ...
+    def write_output(self, text: str, *, label: str = "output") -> str | None: ...
 
 
-def _archive_note(text: str, output_sink: OutputSink | None, label: str) -> str:
+def _archive_output_and_format_note(text: str, output_sink: OutputSink | None, label: str) -> str:
     """够长、还没落过盘，就写一份副本并返回提示语；否则返回空串。"""
     if output_sink is None or len(text) <= DEFAULT_ARCHIVE_CHARS or text.startswith(_ARCHIVE_MARK):
         return ""
-    path = output_sink.write(text, label=label)
+    path = output_sink.write_output(text, label=label)
     return "" if path is None else _ARCHIVE_NOTE.format(chars=len(text), path=path)
 
 
@@ -206,7 +194,7 @@ def truncate_output(
     据此去改文件必然匹配不上。
 
     传了 `output_sink` 就多一步：超 `DEFAULT_ARCHIVE_CHARS` 的原文先写一份副本，并在最前面
-    标出路径（见 `_ARCHIVE_NOTE`）。这样后面 `context.compact()` 把它压到 300 字符时，
+    标出路径（见 `_ARCHIVE_NOTE`）。这样后面 `context.compact_messages()` 把它压到 300 字符时，
     模型至少还知道"全文在哪"，能自己读回来，而不是重跑一遍命令。
 
     这只是**兜底**：真正的解法是工具自带分页（read_file 的 offset/limit），
@@ -214,7 +202,7 @@ def truncate_output(
     """
     if not 0.0 < head_ratio < 1.0:
         raise ValueError(f"head_ratio 必须在 (0, 1) 之间，收到 {head_ratio!r}")
-    note = _archive_note(text, output_sink, label)
+    note = _archive_output_and_format_note(text, output_sink, label)
     if limit <= 0 or len(text) <= limit:
         return note + text, False
 

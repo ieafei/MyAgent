@@ -3,7 +3,7 @@
 > 记录"怎么跟我一起写这个项目"，不是技术设计。
 > 技术上的取舍见 [goal-and-design.md](goal-and-design.md)，进度见 [progress.md](progress.md)。
 >
-> 最后更新：2026-12-11
+> 最后更新：2026-12-18
 
 ---
 
@@ -114,7 +114,7 @@
 这几条被使用者点名过，写代码时直接照做，不要再问：
 
 1. **成功/失败叫 `success`，不叫 `ok`。** `ok` 是黑话缩写，`success` 一眼就是布尔。
-2. **格式转换函数一律写成模块级私有的 `_源_to_目标`**：`_message_to_record`、
+2. **内部格式转换函数一律写成模块级私有的 `_源_to_目标`**：`_message_to_record`、
    `_record_to_json_line`、`_json_line_to_record`。**不要**写成 `Xxx.from_源`
    （`RunRecord.from_result` 已被点名删掉）——方向该出现在名字里。
 3. **禁止缩写命名**（变量、参数、函数、字段都一样）：`run`、`line`、`fh`、`raw`、`res`
@@ -124,76 +124,61 @@
    `output_archive`（是 `OutputArchive` 实例）或参数写成 `output_sink`
    （类型是 `OutputSink`）；`registry` 写成 `tool_registry`；`fh` 写成
    `file_handle`；`out`/`err` 是字节就写 `stdout_bytes`/`stderr_bytes`。
-   用多个单词组合点明类型与含义，而不是靠上下文猜。
+   用多个单词组合点明类型与含义。**禁止单字母变量和参数**，包括循环、推导式、
+   生成器和 lambda。仅用 `_` 表示有意丢弃的值。外部协议、配置和存储的字段名保持原样。
 4. **函数名要体现它真正在做什么**：`records()` 明明按 `session_id` 过滤，就必须叫
-   `records_of_session(session_id)`。"全部"和"某一个"分成两个有名字的方法，不要用
+   `get_session_records(session_id)`。全部记录用 `get_all_records()`。公开入口不要用
    `session_id=None` 把两种语义塞进一个名字。单字函数名一般太泛，要补上动作与对象：
    `_result` → `_format_result`、`_header` → `_format_header`、`_parse_arguments` →
    `_parse_tool_arguments`；`clip_whitespace`（读起来像"裁剪空白"）→ `flatten_and_clip`
    （点明"压平 + 截断"两个动作）。
 5. **不引入只在文档里解释一次的私有术语当名字**：`wire`（"线上的格式"）已被点名删掉。
 6. **名字里的词不重复**：`messages_to_request_messages`（"messages" 两遍）、
-   `_response_usage_to_usage`（"usage" 两遍）都被点名过，改成 `messages_to_openai` /
+   `_response_usage_to_usage`（"usage" 两遍）都被点名过，改成 `_messages_to_openai` /
    `_openai_to_usage`。跨协议的那一端用协议名，并且只写一次；方向交给 `_to_` 前后的顺序。
 7. **文件名 / 模块名同样要自明，宁长勿短**：`spill.py`（读者要问"溢出什么？"）改成
    `output_archive.py`；`ledger.py`（"谁的用量？"）改成 `run_usage.py`。文件名跟着包里
    最核心的类走（snake_case 的类名），不要为了短只留一个单字。
-8. **函数名必须以动词开头（动词 + 对象），不允许裸名词**（2026-12-08，MCP 模块 review）：
+8. **内部函数和方法使用动词 + 对象**。只有最外层调用入口允许使用单个动词，
+   例如 `Agent.run()`、`Tool.run()`。内部方法即使没有下划线，也要写清操作对象。
+   只读查询方法用 `get_` 开头，如 `message.get_text()` 和 `message.get_tool_calls()`。
+   已有的只读属性保持属性访问，内部格式转换按第 2 条命名。Python 特殊方法和外部接口遵循各自契约。
    `_request`（"请求消息"是名词，读起来像数据不像动作）→ `_build_request`；
-   `_jsonrpc_error` → `_make_tool_error`。谓词用 `is_` / `has_` 前缀（`_is_response`
-   合法）；`session.request()` 是动作（发出请求），合法。**字段 / 容器名同样要点明
+   `_jsonrpc_error` → `_jsonrpc_to_tool_error`。谓词用 `is_` / `has_` 前缀（`_is_response`
+   合法）。内部的 `request()` 应明确为 `send_request()`。**字段 / 容器名同样要点明
    角色**：`_pending`（光秃秃，不知道是什么）→ `_pending_requests`（request_id →
    在途请求的映射）；`request_method` → `method_name`（它指调 server 的哪个 JSON-RPC
    方法，不修饰"请求"）。
 
 ---
 
-## 11. 功能落地流程图样例：跨会话记忆（memory，2026-12-11 记录）
+## 11. 功能落地流程图样例：跨会话记忆（2026-12-18 更新）
 
-`memory` 功能的完整读写闭环，作为"一个新功能怎么落地"的活样例存档。设计见
-goal-and-design 4.16；实现分两半——读路径 `agentlab/assembly/memory.py`（装配期
-资源，跟 skills 同构），写路径 `agentlab/tools/builtin/memory.py`（运行时工具，
-跟 fetch / fs / shell 同构）。
+设计见 [goal-and-design §4.16](goal-and-design.md)。用一次保存和下一轮读取说明各文件的分工。
 
-```
-                         ┌──────────────────────────────────┐
-                         │        agentlab（人用 CLI）        │
-                         └──────────────────────────────────┘
-  每次 run 启动（读路径）                          模型干活中（写路径）
-  ────────────────────                          ────────────────────
-  cli/__init__.py                     assembly/assemble.py
-       │                                             │
-       ├─ load_memory()                              ├─ 注册 SaveMemory()
-       │    读 ~/.agentlab/memories/MEMORY.md        │     （与 fetch / shell 并列，
-       │    文件不存在或为空 → 返回 ""                │       每 run 注册一次）
-       │                                             │
-       ├─ format_memory_section(content)             │  模型觉得"这事以后用得上"
-       │    拼「## 跨会话记忆」段                     │     └─ 调 save_memory(content)
-       │    有记忆 → 引导语 + 正文                    │            │
-       │    空记忆 → 引导语 + 机制说明                │            ▼
-       │                                             │     SaveMemory.run()
-       ├─ 追加为 system prompt 第四段                │        ├─ 空内容 → fail（给出路）
-       │    通用规则 → AGENTS.md → skills             │        ├─ >8000 字符 → fail（教精简）
-       │    → memory（排最后：人的规矩压 agent 的）     │        ├─ mkdir + write_text 落盘
-       │                                             │        └─ success("已保存 N 字符")
-       ▼                                             │
-  Agent(system_prompt = 四段拼接) ◄──────────────────┘
-       │
-       │  run 结束，进程退出
-       ▼
-  ───────────────────────────────────────────────
-  下次任意目录、任意时间再启动：
-  回到 load_memory()，记忆已在提示词里 → 开口之前就"记得"
+```text
+进入对话
+  cli/main.py → assembly/prompt.py · build_base_prompt()
+  通用规则、AGENTS.md 和技能目录在同一 REPL 内复用
 
-  单次 run 的闭环：读（启动注入）→ 写（工具落盘）→ 退出
-  跨 run 的闭环：文件是唯一的接力棒（~/.agentlab/memories/MEMORY.md）
+每轮任务开始
+  assembly/assemble.py · run_agent()
+    ├─ 注册 tools/builtin/memory.py · SaveMemory
+    └─ assembly/prompt.py · build_system_prompt()
+         └─ assembly/memory.py · build_memory_section()
+              └─ storage/memory_store.py · load_memory()
+
+模型调用 save_memory(content)
+  tools/builtin/memory.py · SaveMemory.run()
+    └─ storage/memory_store.py · save_memory()
+         └─ ~/.agentlab/memories/MEMORY.md
+
+下一轮任务开始
+  重新读取记忆文件，同一 REPL 立即看到新内容
 ```
 
-这个样例里能复用的落地范式：
+这个例子有三个值得复用的做法。
 
-1. **只动三处**：一个新文件装全部逻辑（`memory.py`）+ 装配处两行接线（注入 + 注册）。
-2. **读路径和写路径对称**：读是"启动时读文件拼提示词段"，写是"一个覆盖式工具"，
-   中间不需要数据库、不需要后台任务。
-3. **空状态也注入机制说明**：模型得先知道工具有存在，才会开始积累第一笔。
-4. **大小上限只定义一处**（`MEMORY_MAX_CHARS`），注入和写入共用同一个数——
-   保证"模型上下文里的记忆 = 文件全量"，覆盖写不丢尾部。
+1. **集中管理存储规则**。路径、完整读写和 8,000 字符的写入上限都由存储层管理。
+2. **明确刷新时机**。项目指令和技能只在进入对话时读取，跨会话记忆每轮刷新。
+3. **让工具说明覆盖空状态和错误情况**。记忆文件为空时仍说明如何保存第一条。空内容或超限输入会返回原因，保留原文件。

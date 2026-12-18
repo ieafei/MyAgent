@@ -32,19 +32,19 @@ from ..tools.command_policy import DEFAULT_POLICY_PATH, CommandPolicy
 _KEY_HINT = "（检查 .env 里的 AGENTLAB_API_KEY；没有就 cp .env.example .env）"
 
 
-def _approval(console: Console) -> Approver:
+def _create_shell_approver(console: Console) -> Approver:
     """shell 的审批：把命令原样打出来，读一个 y/N。
 
-    每 run 新建一把锁：审批必须串行，否则 `execute_all` 并发跑两条 shell 时，两个提示会
-    同时抢 stdin。锁不能跨 run 复用——它跟着 `asyncio.run()` 的那个循环生灭。
+    每次运行新建一把锁，避免多个审批提示同时读取 stdin。
+    锁的生命周期与本次 `asyncio.run()` 的事件循环一致。
 
     非交互输入（管道、重定向）直接拒绝：没人能回答时，安全的默认值是"不执行"。
     """
     lock = asyncio.Lock()
-    interactive = sys.stdin.isatty()
+    is_interactive = sys.stdin.isatty()
 
-    async def approve(command: str, cwd: str) -> bool:
-        if not interactive:
+    async def approve_shell_command(command: str, cwd: str) -> bool:
+        if not is_interactive:
             console.print("[yellow]非交互输入，shell 命令已拒绝[/]")
             return False
         async with lock:
@@ -54,15 +54,13 @@ def _approval(console: Console) -> Approver:
                 highlight=False,
             )
             # markup=False：`[y/N]` 里的方括号会被 rich 当成样式标签吃掉，提示就只剩"允许执行吗？"
-            answer = await asyncio.to_thread(
-                console.input, "  允许执行吗？[y/N] ", markup=False
-            )
+            answer = await asyncio.to_thread(console.input, "  允许执行吗？[y/N] ", markup=False)
         return answer.strip().lower() in {"y", "yes"}
 
-    return approve
+    return approve_shell_command
 
 
-def _stream_handler(console: Console) -> EventHandler:
+def _create_stream_handler(console: Console) -> EventHandler:
     """把事件流画成终端上的进度行：每步一行标题，每个工具两行（要做什么 / 结果）。
 
     闭包持有 `console`，因为订阅者只在这一屏里活着；事件本身不知道终端存在，
@@ -73,7 +71,7 @@ def _stream_handler(console: Console) -> EventHandler:
     "请求发出去了、没卡死"，够用。
     """
 
-    def on_event(event: Event) -> None:
+    def render_event(event: Event) -> None:
         if isinstance(event, StepStarted):
             console.print(f"[dim]· 第 {event.step} 步[/]")
         elif isinstance(event, TextDelta):
@@ -83,7 +81,7 @@ def _stream_handler(console: Console) -> EventHandler:
             sys.stdout.flush()
         elif isinstance(event, AssistantReplied):
             # 正文已经由 TextDelta 逐字打过，这里只在工具轮补一个换行收尾，
-            # 让"↳ 工具"另起一行。收工轮的换行由 _render 补。
+            # 让"↳ 工具"另起一行。收工轮的换行由 _render_run_summary 补。
             if event.stop_reason != "end_turn":
                 sys.stdout.write("\n")
                 sys.stdout.flush()
@@ -97,10 +95,10 @@ def _stream_handler(console: Console) -> EventHandler:
             mark = "[red]✗[/]" if event.is_error else "[green]✓[/]"
             console.print(f"    {mark} {escape(event.name)} [dim]· {event.chars} 字符[/]")
 
-    return on_event
+    return render_event
 
 
-def _render(console: Console, result: AgentResult, latency_ms: int) -> None:
+def _render_run_summary(console: Console, result: AgentResult, latency_ms: int) -> None:
     """收尾：账。
 
     最终回答已经由 `TextDelta` 逐字打过（打字机效果），这里不再用 Markdown 重画——
@@ -125,28 +123,28 @@ def _print_stats(console: Console) -> None:
     空用量不打印一串 0：`0 次运行 · 平均 0 步` 看着像坏了，实际是"还没跑过"。
     """
     run_usage = AgentRunUsage()
-    summary = run_usage.summary()
+    summary = run_usage.get_overall_summary()
     if not summary.run_count:
         console.print(f"[dim]用量还是空的（{run_usage.path}）：跑一条任务就会记一笔[/]")
         return
-    _print_summary(console, summary, where=str(run_usage.path))
+    _print_summary(console, summary, session_location=str(run_usage.path))
 
 
 def _print_session_stats(console: Console, session_id: str) -> None:
     """只打印一个会话的账。和"全部"分开，是因为两种情况的空值该说两句不同的话。"""
     run_usage = AgentRunUsage()
-    summary = run_usage.summary_of_session(session_id)
+    summary = run_usage.get_session_summary(session_id)
     if not summary.run_count:
         console.print(f"[dim]会话 {escape(session_id)} 在用量里还没有记录（{run_usage.path}）[/]")
         return
-    _print_summary(console, summary, where=f"会话 {escape(session_id)}")
+    _print_summary(console, summary, session_location=f"会话 {escape(session_id)}")
 
 
-def _print_summary(console: Console, summary: AgentRunSummary, *, where: str) -> None:
+def _print_summary(console: Console, summary: AgentRunSummary, *, session_location: str) -> None:
     """两行：跑了多少次、花了多少。`where` 说明这份汇总是"哪儿的"。"""
     console.print(
         f"{summary.run_count} 次运行 · 成功 {summary.success_count} / "
-        f"失败 {summary.failure_count} · [dim]{where}[/]"
+        f"失败 {summary.failure_count} · [dim]{session_location}[/]"
     )
     console.print(
         f"步数 {summary.step_count}（平均 {summary.average_steps:.1f}）· "
@@ -162,8 +160,8 @@ def _print_summary(console: Console, summary: AgentRunSummary, *, where: str) ->
 
 def _print_policy_check(console: Console, command: str) -> None:
     """离线看一条命令会被怎么判（allow / prompt / forbidden），供写规则时自测。"""
-    policy = CommandPolicy.load()
-    decision, reason = policy.decide(command)
+    command_policy = CommandPolicy.load_policy()
+    decision, reason = command_policy.evaluate_command(command)
     label = {
         "allow": "[green]allow[/]",
         "prompt": "[yellow]prompt[/]",
@@ -189,10 +187,12 @@ def _confirm_delete(console: Console, session_id: str) -> bool:
     return answer.strip().lower() in {"y", "yes"}
 
 
-def _print_sessions(console: Console, store: SessionStore, current: str | None = None) -> None:
-    """列出磁盘上的会话：活动区最近更新的在前，归档区另起一段；`current` 用 `*` 标出。
+def _print_sessions(
+    console: Console, session_store: SessionStore, current_session_id: str | None = None
+) -> None:
+    """列出磁盘上的会话：活动区最近更新的在前，归档区另起一段；`current_session_id` 用 `*` 标出。
 
-    条数用 `store.open()` / `store.open_archived()` 读回再数，而不是数文件行数：
+    分别读回活动会话和归档会话，再统计消息条数。直接数文件行数会有偏差。
     读回时会按 `max_messages` 裁剪，所以显示的是"下次 `--resume` 真能接上多少条"，
     那才是用户关心的数字。每行的标题取 `session.preview`（文件里第一条有文本的
     user 消息），`flatten_and_clip` 压平换行并截到 24 字符（中文一字两列，30 会把
@@ -200,41 +200,44 @@ def _print_sessions(console: Console, store: SessionStore, current: str | None =
     开的"，标题才说明"聊了什么"。归档段只在该区非空时出现，给 `--unarchive <id>`
     提供 id。
     """
-    ids = store.ids()
-    archived_ids = store.archived_ids()
-    if not ids and not archived_ids:
-        console.print(f"[dim]还没有会话（目录 {store.directory}）[/]")
+    active_session_ids = session_store.get_active_session_ids()
+    archived_session_ids = session_store.get_archived_session_ids()
+    if not active_session_ids and not archived_session_ids:
+        console.print(f"[dim]还没有会话（目录 {session_store.directory}）[/]")
         return
-    console.print(f"[dim]{len(ids)} 个会话（最近更新的在前）· {store.directory}[/]")
-    for session_id in ids:
+    console.print(
+        f"[dim]{len(active_session_ids)} 个会话（最近更新的在前）· {session_store.directory}[/]"
+    )
+    for session_id in active_session_ids:
         try:
-            session = store.open(session_id, create_if_missing=False)
+            session = session_store.open_session(session_id, create_if_missing=False)
         except OSError as error:
             console.print(f"  [yellow]{escape(str(error))}[/]")
             continue
-        mark = "[bold cyan]*[/] " if session_id == current else "  "
-        when = time.strftime("%m-%d %H:%M", time.localtime(session.updated_at))
+        mark = "[bold cyan]*[/] " if session_id == current_session_id else "  "
+        update_time = time.strftime("%m-%d %H:%M", time.localtime(session.updated_at))
         preview_text = flatten_and_clip(session.preview, 24)
         title = f" {escape(preview_text)}" if preview_text else ""
         console.print(
             f"{mark}[bold]{escape(session_id)}[/]{title} "
-            f"[dim]{len(session.messages)} 条 · {when}[/]"
+            f"[dim]{len(session.messages)} 条 · {update_time}[/]"
         )
-    if archived_ids:
-        archived_dir = store.directory / "archived"
+    if archived_session_ids:
+        archive_directory = session_store.directory / "archived"
         console.print(
-            f"[dim]{len(archived_ids)} 个已归档 · 用 --unarchive <id> 恢复 · {archived_dir}[/]"
+            f"[dim]{len(archived_session_ids)} 个已归档 · 用 --unarchive <id> 恢复"
+            f" · {archive_directory}[/]"
         )
-        for session_id in archived_ids:
+        for session_id in archived_session_ids:
             try:
-                session = store.open_archived(session_id)
+                session = session_store.open_archived_session(session_id)
             except OSError as error:
                 console.print(f"  [yellow]{escape(str(error))}[/]")
                 continue
-            when = time.strftime("%m-%d %H:%M", time.localtime(session.updated_at))
+            update_time = time.strftime("%m-%d %H:%M", time.localtime(session.updated_at))
             preview_text = flatten_and_clip(session.preview, 24)
             title = f" {escape(preview_text)}" if preview_text else ""
             console.print(
                 f"  [dim]{escape(session_id)}[/]{title}"
-                f"[dim] · {len(session.messages)} 条 · {when}[/]"
+                f"[dim] · {len(session.messages)} 条 · {update_time}[/]"
             )

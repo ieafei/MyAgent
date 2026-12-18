@@ -49,7 +49,14 @@ from pathlib import Path
 from typing import cast
 
 from ..core.textutil import strip_unencodable
-from ..core.types import Message, Role, TextBlock, ToolCallBlock, ToolResultBlock, pair_span
+from ..core.types import (
+    Message,
+    Role,
+    TextBlock,
+    ToolCallBlock,
+    ToolResultBlock,
+    get_message_group_size,
+)
 from .jsonl import append_lines, iter_lines
 
 log = logging.getLogger(__name__)
@@ -103,34 +110,34 @@ class Session:
     preview: str = ""
     """文件里第一条有文本的 user 消息，压平成一行；`-l` 列表的标题。
 
-    读回时顺手从文件头收集（`_read`），不单独落盘——消息本身就在文件里，存两份
-    必然漂移。新开的会话没有它（空串）；`trim()` 裁历史不影响（收集发生在裁剪前）。
+    读回时顺手从文件头收集（`_read_session`），不单独落盘——消息本身就在文件里，存两份
+    必然漂移。新开的会话没有它（空串）；`trim_messages()` 裁历史不影响（收集发生在裁剪前）。
     """
     file_version: tuple[int, int, int, int] | None = field(default=None, repr=False, compare=False)
     """仅在内存中用于保存前核对；None 表示从未落盘的新会话。"""
 
-    def append(self, *messages: Message) -> None:
+    def append_messages(self, *messages: Message) -> None:
         """追加一轮任务的**原始**消息。
 
-        只追加、不替换：`context.compact()` 压过的形态是"发送时的视图"，不是历史
+        只追加、不替换：`context.compact_messages()` 压过的形态是"发送时的视图"，不是历史
         （4.14 R1）。替换式写入会把早期消息永久抹掉。
         """
         self.messages.extend(messages)
         self.updated_at = time.time()
 
-    def trim(self, limit: int) -> int:
+    def trim_messages(self, limit: int) -> int:
         """裁到 `limit` 条以内，返回丢掉的条数。
 
         两条规则：
 
         1. `system` 永远不丢（它在最前，是整场对话的前提）；
         2. 丢 `assistant(tool_calls)` 时，把它后面连续的 `tool` 消息一起丢——留一半
-           就是非法历史，下一次请求直接 400。这条配对规则在 `pair_span`（types.py）。
+           就是非法历史，下一次请求直接 400。这条配对规则在 `get_message_group_size`（types.py）。
         """
         preserve = 1 if self.messages and self.messages[0].role == "system" else 0
         dropped = 0
         while len(self.messages) > limit and len(self.messages) > preserve:
-            span = pair_span(self.messages, preserve)
+            span = get_message_group_size(self.messages, preserve)
             del self.messages[preserve : preserve + span]
             dropped += span
         return dropped
@@ -139,7 +146,7 @@ class Session:
 # ---------------------------------------------------------------------------
 # 转换：Message ⇄ 一行 JSON
 #
-# 命名规则：`源_to_目标`，两端都写进名字里——`_encode_block` 那种写法读者看不出
+# 命名规则：`_源_to_目标`，两端都写进名字里——`_encode_block` 那种写法读者看不出
 # 编成什么，改一个参数类型就得回来看函数体。这里的目标统一叫 record：文件里的
 # 一行、一个 dict，**不叫 dict**，因为 dict 是实现细节（以后换成 dataclass 或
 # msgpack 时，函数名不该跟着改）。
@@ -169,41 +176,46 @@ def _block_to_record(block: TextBlock | ToolCallBlock | ToolResultBlock) -> dict
 
 def _message_to_record(message: Message) -> dict[str, object]:
     """一条消息 → 它在文件里的样子（`blocks` 里是内容块的 record）。"""
-    return {"role": message.role, "blocks": [_block_to_record(b) for b in message.content]}
+    return {"role": message.role, "blocks": [_block_to_record(block) for block in message.content]}
 
 
-def _record_to_block(raw: object) -> TextBlock | ToolCallBlock | ToolResultBlock | None:
+def _record_to_block(block_record: object) -> TextBlock | ToolCallBlock | ToolResultBlock | None:
     """一块 record → 一个内容块；不认识的类型返回 None（跳过这一块，保留同条消息的其余块）。"""
-    if not isinstance(raw, dict):
-        raise ValueError(f"内容块不是对象：{raw!r}")
-    kind = raw.get("type")
+    if not isinstance(block_record, dict):
+        raise ValueError(f"内容块不是对象：{block_record!r}")
+    kind = block_record.get("type")
     if kind == "text":
-        return TextBlock(text=strip_unencodable(str(raw["text"])))
+        return TextBlock(text=strip_unencodable(str(block_record["text"])))
     if kind == "tool_call":
         return ToolCallBlock(
-            id=str(raw["id"]),
-            name=str(raw["name"]),
-            arguments=strip_unencodable(str(raw["arguments"])),
+            id=str(block_record["id"]),
+            name=str(block_record["name"]),
+            arguments=strip_unencodable(str(block_record["arguments"])),
         )
     if kind == "tool_result":
         return ToolResultBlock(
-            tool_call_id=str(raw["tool_call_id"]),
-            content=strip_unencodable(str(raw["content"])),
-            is_error=bool(raw.get("is_error", False)),
+            tool_call_id=str(block_record["tool_call_id"]),
+            content=strip_unencodable(str(block_record["content"])),
+            is_error=bool(block_record.get("is_error", False)),
         )
     log.warning("[session] 跳过未知内容块类型 %r（新版本写的？）", kind)
     return None
 
 
-def _record_to_message(raw: object) -> Message:
+def _record_to_message(message_record: object) -> Message:
     """一条 record → 一条消息。字段缺失让它抛 KeyError，由调用方按"坏行"处理。"""
-    if not isinstance(raw, dict):
-        raise ValueError(f"消息不是对象：{raw!r}")
-    role = raw["role"]
+    if not isinstance(message_record, dict):
+        raise ValueError(f"消息不是对象：{message_record!r}")
+    role = message_record["role"]
     if role not in _ROLES:
         raise ValueError(f"未知角色：{role!r}")
-    blocks = [_record_to_block(b) for b in cast(list[object], raw["blocks"])]
-    return Message(role=cast(Role, role), content=tuple(b for b in blocks if b is not None))
+    blocks = [
+        _record_to_block(block_record)
+        for block_record in cast(list[object], message_record["blocks"])
+    ]
+    return Message(
+        role=cast(Role, role), content=tuple(block for block in blocks if block is not None)
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -228,7 +240,7 @@ class SessionStore:
         self.directory = Path(chosen).expanduser()
         self._max_messages = max_messages
 
-    def path(self, session_id: str) -> Path:
+    def get_session_path(self, session_id: str) -> Path:
         """活动会话的文件路径。**先校验 id**：这个值会直接拼进文件名。"""
         if not _ID_RE.fullmatch(session_id):
             raise ValueError(
@@ -237,18 +249,21 @@ class SessionStore:
             )
         return self.directory / f"{session_id}.jsonl"
 
-    def archived_path(self, session_id: str) -> Path:
+    def get_archived_session_path(self, session_id: str) -> Path:
         """归档会话的文件路径。校验和拼法都复用 `path()`，只换目录。"""
-        return self.directory / ARCHIVED_DIR / self.path(session_id).name
+        return self.directory / ARCHIVED_DIR / self.get_session_path(session_id).name
 
     def is_id_in_use(self, session_id: str) -> bool:
         """自动选名和分叉时跳过任一区已用的 ID，包括旧版遗留的冲突。"""
-        return self.path(session_id).exists() or self.archived_path(session_id).exists()
+        return (
+            self.get_session_path(session_id).exists()
+            or self.get_archived_session_path(session_id).exists()
+        )
 
     def find_session_path(self, session_id: str) -> Path | None:
         """按 ID 找到唯一历史。旧数据有歧义时不替用户选择，写操作在锁内调用。"""
-        active_path = self.path(session_id)
-        archived_path = self.archived_path(session_id)
+        active_path = self.get_session_path(session_id)
+        archived_path = self.get_archived_session_path(session_id)
         if archived_path.exists():
             if active_path.exists():
                 raise FileExistsError(
@@ -276,29 +291,29 @@ class SessionStore:
         finally:
             os.close(directory_fd)
 
-    def open(self, session_id: str, *, create_if_missing: bool = True) -> Session:
+    def open_session(self, session_id: str, *, create_if_missing: bool = True) -> Session:
         """打开活动历史。只有两区都空闲且允许新建时，才返回尚未落盘的空会话。"""
         active_path = self._find_active_path(session_id)
         if active_path is not None:
-            return self._read(active_path, session_id)
+            return self._read_session(active_path, session_id)
         if not create_if_missing:
             raise FileNotFoundError(
                 f"没有会话 {session_id}，请用 -l 查看已有会话或用 --session {session_id} 新建"
             )
         return Session(id=session_id)
 
-    def open_archived(self, session_id: str) -> Session:
+    def open_archived_session(self, session_id: str) -> Session:
         """只读指定的归档历史。归档区不能直接创建会话。"""
-        return self._read(self.archived_path(session_id), session_id)
+        return self._read_session(self.get_archived_session_path(session_id), session_id)
 
-    def save(self, session: Session, *messages: Message) -> None:
+    def save_session(self, session: Session, *messages: Message) -> None:
         """把这一批新消息追加进 `session.id` 的文件，**再**更新内存。
 
         写的是消息，不是 `Session` 对象本身：id 在文件名里，时间戳在每一行里，
         `created_at` / `updated_at` 只是读回时算出来的派生值，没有单独落盘的必要。
 
         为什么要显式传 `*messages` 而不是只传 `session`：那样 store 就得自己记住
-        "已经写到第几条"（一个游标），而 `Session.trim()` 是从头部删消息的，
+        "已经写到第几条"（一个游标），而 `Session.trim_messages()` 是从头部删消息的，
         游标必须跟着改；漏改一次就会重写或漏写一段历史。这里让调用方交出
         "这批是新的"，不留第二份账。
 
@@ -308,34 +323,34 @@ class SessionStore:
             return
         now = time.time()
         records = [
-            {"type": "message", "ts": now, "message": _message_to_record(m)}
-            for m in messages
+            {"type": "message", "ts": now, "message": _message_to_record(message)}
+            for message in messages
         ]
         with self._lock_directory():
             active_path = self._find_active_path(session.id)
             if session.file_version is None:
                 if active_path is not None:
                     raise FileExistsError(f"会话 {session.id} 已被占用，请换用新的会话 ID")
-                active_path = self.path(session.id)
+                active_path = self.get_session_path(session.id)
             elif active_path is None or _get_file_version(active_path) != session.file_version:
                 raise OSError(f"会话 {session.id} 已变更或删除，请重新打开会话")
             append_lines(active_path, records)
             session.file_version = _get_file_version(active_path)
-        session.append(*messages)
+        session.append_messages(*messages)
 
-    def ids(self) -> list[str]:
+    def get_active_session_ids(self) -> list[str]:
         """现有**活动**会话 id，最近更新的排前面。
 
         归档区不在里面：glob 不递归，`archived/` 子目录天然被排除——`--resume` 接的
         最近会话、`:sessions` 的主列表都只看活动区，和 codex 的 resume picker 一致。
         """
-        return self._ids_in(self.directory)
+        return self._list_session_ids(self.directory)
 
-    def archived_ids(self) -> list[str]:
-        """归档区的会话 id，最近更新的排前面。与 `ids` 对称，供 `-l` 的归档段用。"""
-        return self._ids_in(self.directory / ARCHIVED_DIR)
+    def get_archived_session_ids(self) -> list[str]:
+        """按更新时间从新到旧列出归档会话 ID，供 -l 展示。"""
+        return self._list_session_ids(self.directory / ARCHIVED_DIR)
 
-    def _ids_in(self, directory: Path) -> list[str]:
+    def _list_session_ids(self, directory: Path) -> list[str]:
         """扫一个目录里的 `*.jsonl`，按 mtime 从新到旧返回 stem（过白名单）。"""
         if not directory.exists():
             return []
@@ -350,10 +365,10 @@ class SessionStore:
                 continue
         return sorted(modified_at, key=modified_at.__getitem__, reverse=True)
 
-    def latest(self) -> Session | None:
+    def get_latest_session(self) -> Session | None:
         """最近更新的那个活动会话；一个都没有就返回 None。`--resume` 不带 id 时用。"""
-        ids = self.ids()
-        return self.open(ids[0], create_if_missing=False) if ids else None
+        ids = self.get_active_session_ids()
+        return self.open_session(ids[0], create_if_missing=False) if ids else None
 
     def delete_session(self, session_id: str) -> bool:
         """永久删掉一个会话文件，活动区和归档区都找；删掉了返回 True。
@@ -371,10 +386,10 @@ class SessionStore:
     def archive_session(self, session_id: str) -> bool:
         """只有唯一的活动历史可以归档，目标已占用时禁止覆盖。"""
         with self._lock_directory():
-            active_path = self.path(session_id)
+            active_path = self.get_session_path(session_id)
             if self.find_session_path(session_id) != active_path:
                 return False
-            archived_path = self.archived_path(session_id)
+            archived_path = self.get_archived_session_path(session_id)
             archived_path.parent.mkdir(parents=True, exist_ok=True)
             active_path.rename(archived_path)
             return True
@@ -382,10 +397,10 @@ class SessionStore:
     def unarchive_session(self, session_id: str) -> bool:
         """归档和恢复使用同一条唯一性规则，避免 rename 覆盖原有历史。"""
         with self._lock_directory():
-            archived_path = self.archived_path(session_id)
+            archived_path = self.get_archived_session_path(session_id)
             if self.find_session_path(session_id) != archived_path:
                 return False
-            archived_path.rename(self.path(session_id))
+            archived_path.rename(self.get_session_path(session_id))
             return True
 
     def fork_session(self, source_session_id: str, new_session_id: str) -> Session | None:
@@ -395,16 +410,16 @@ class SessionStore:
         `--unarchive`），fork 出的是个全新 id、历史完整复制的会话，之后两边各自追加
         互不影响。与 codex 的刻意差异：codex 的 fork 支持按 turn 裁剪（`last_turn_id` /
         `before_turn_id`），agentlab 不做——文件模型没有 turn 边界，要裁剪不如 fork
-        完让 `trim()` 处理。
+        完让 `trim_messages()` 处理。
 
         按字节复制，保留原始时间戳、坏行及未知类型。排他创建目标，复制失败时清理残片。
         """
-        source_path = self.path(source_session_id)
-        target_path = self.path(new_session_id)
+        source_path = self.get_session_path(source_session_id)
+        target_path = self.get_session_path(new_session_id)
         with self._lock_directory():
             # 显式 fork 只读活动文件，旧版两区同名时也能把活动历史复制到新 ID。
             if not source_path.exists():
-                if self.archived_path(source_session_id).exists():
+                if self.get_archived_session_path(source_session_id).exists():
                     raise FileExistsError(
                         f"会话 {source_session_id} 已归档，请先 --unarchive {source_session_id}"
                     )
@@ -419,9 +434,9 @@ class SessionStore:
                 except BaseException:
                     target_path.unlink(missing_ok=True)
                     raise
-            return self._read(target_path, new_session_id)
+            return self._read_session(target_path, new_session_id)
 
-    def _read(self, session_path: Path, session_id: str) -> Session:
+    def _read_session(self, session_path: Path, session_id: str) -> Session:
         """逐行读回。坏行记 warning 跳过，不整体失败（截断的最后一行是常态）。
 
         `session_path` 由调用方给出：`open` 传活动区的、`open_archived` 传归档区的，
@@ -429,12 +444,12 @@ class SessionStore:
         """
         file_version = _get_file_version(session_path)
         messages: list[Message] = []
-        stamps: list[float] = []
-        bad = 0
+        timestamps: list[float] = []
+        invalid_record_count = 0
         first_user_text = ""
-        for line in iter_lines(session_path):
+        for json_line in iter_lines(session_path):
             try:
-                record = cast(dict[str, object], json.loads(line))
+                record = cast(dict[str, object], json.loads(json_line))
                 # 顶层形状和 ts 都在 try 内：一行坏数据只该跳这一行，
                 # 不该打断整个 --resume（文件被外力改坏时的三种坏法见评审 v2 §4.2）。
                 if not isinstance(record, dict):
@@ -444,36 +459,32 @@ class SessionStore:
                     raise ValueError(f"未知记录类型 {kind!r}")
                 message = _record_to_message(record["message"])
                 timestamp = float(cast(float, record.get("ts") or 0.0))
-            except (ValueError, KeyError, TypeError) as exc:
-                bad += 1
-                log.warning("[session] 跳过 %s 的坏行：%s", session_path.name, exc)
+            except (ValueError, KeyError, TypeError) as error:
+                invalid_record_count += 1
+                log.warning("[session] 跳过 %s 的坏行：%s", session_path.name, error)
                 continue
             if not first_user_text and message.role == "user":
-                texts = [
-                    block.text
-                    for block in message.content
-                    if isinstance(block, TextBlock)
-                ]
+                texts = [block.text for block in message.content if isinstance(block, TextBlock)]
                 if texts:
                     first_user_text = " ".join(texts)
             messages.append(message)
-            stamps.append(timestamp)
+            timestamps.append(timestamp)
 
         session = Session(
             id=session_id,
             messages=messages,
-            created_at=min(stamps) if stamps else time.time(),
-            updated_at=max(stamps) if stamps else time.time(),
+            created_at=min(timestamps) if timestamps else time.time(),
+            updated_at=max(timestamps) if timestamps else time.time(),
             preview=first_user_text,
             file_version=file_version,
         )
-        dropped = session.trim(self._max_messages)
-        if bad or dropped:
+        dropped = session.trim_messages(self._max_messages)
+        if invalid_record_count or dropped:
             log.info(
                 "[session] %s 读回 %d 条（跳过坏行 %d，裁掉 %d）",
                 session_id,
                 len(session.messages),
-                bad,
+                invalid_record_count,
                 dropped,
             )
         return session

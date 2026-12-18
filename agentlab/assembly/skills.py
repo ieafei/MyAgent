@@ -21,7 +21,7 @@ import logging
 from dataclasses import dataclass
 from pathlib import Path
 
-log = logging.getLogger("agentlab.cli")
+log = logging.getLogger(__name__)
 
 SKILLS_DIR_NAME = "skills"
 SKILL_FILE_NAME = "SKILL.md"
@@ -50,28 +50,28 @@ def load_skills(workspace_root: Path) -> tuple[Skill, ...]:
     一个技能写坏不该让 agent 起不来。`name` 缺省时用目录名。
     """
     skills_by_name: dict[str, Skill] = {}
-    for skills_dir, is_global in (
+    for skills_directory, is_global in (
         (Path.home() / ".agentlab" / SKILLS_DIR_NAME, True),
         (workspace_root / ".agentlab" / SKILLS_DIR_NAME, False),
     ):
-        for skill in _scan_skills_dir(skills_dir, workspace_root, is_global=is_global):
+        for skill in _scan_skills_directory(skills_directory, workspace_root, is_global=is_global):
             skills_by_name[skill.name] = skill
     return tuple(skills_by_name.values())
 
 
-def _scan_skills_dir(
-    skills_dir: Path, workspace_root: Path, *, is_global: bool
+def _scan_skills_directory(
+    skills_directory: Path, workspace_root: Path, *, is_global: bool
 ) -> list[Skill]:
     """扫一个技能目录，返回能用的技能；目录不存在返回空列表。"""
-    if not skills_dir.is_dir():
+    if not skills_directory.is_dir():
         return []
     skills: list[Skill] = []
-    for skill_dir in sorted(skills_dir.iterdir()):
-        if not skill_dir.is_dir():
+    for skill_directory in sorted(skills_directory.iterdir()):
+        if not skill_directory.is_dir():
             continue
-        markdown_file = skill_dir / SKILL_FILE_NAME
+        markdown_file = skill_directory / SKILL_FILE_NAME
         if not markdown_file.is_file():
-            log.warning("[skills] 跳过 %s：没有 SKILL.md", skill_dir)
+            log.warning("[skills] 跳过 %s：没有 SKILL.md", skill_directory)
             continue
         contents = markdown_file.read_text(encoding="utf-8", errors="replace")
         frontmatter_name, description = _parse_frontmatter(contents)
@@ -80,7 +80,7 @@ def _scan_skills_dir(
             continue
         skills.append(
             Skill(
-                name=frontmatter_name or skill_dir.name,
+                name=frontmatter_name or skill_directory.name,
                 description=description,
                 markdown_path=(
                     markdown_file if is_global else markdown_file.relative_to(workspace_root)
@@ -99,8 +99,8 @@ def format_skills_catalog(skills: tuple[Skill, ...]) -> str:
     """
     if not skills:
         return ""
-    project_skills = [s for s in skills if not s.inject_body]
-    global_skills = [s for s in skills if s.inject_body]
+    project_skills = [skill for skill in skills if not skill.inject_body]
+    global_skills = [skill for skill in skills if skill.inject_body]
     lines = [
         "## 可用技能（skills）",
         "",
@@ -110,8 +110,10 @@ def format_skills_catalog(skills: tuple[Skill, ...]) -> str:
         "",
     ]
     for skill in project_skills:
-        line = f"- {skill.name}：{skill.description}（正文在 {skill.markdown_path.as_posix()}）"
-        lines.append(line)
+        catalog_entry = (
+            f"- {skill.name}：{skill.description}（正文在 {skill.markdown_path.as_posix()}）"
+        )
+        lines.append(catalog_entry)
     for skill in global_skills:
         lines.append(f"- {skill.name}：{skill.description}（全局技能，正文已附在下方）")
     if global_skills:
@@ -133,8 +135,8 @@ def _parse_frontmatter(contents: str) -> tuple[str | None, str | None]:
     if not lines or lines[0].strip() != "---":
         return (None, None)
     fields: dict[str, str] = {}
-    for line in lines[1:]:
-        stripped = line.strip()
+    for frontmatter_line in lines[1:]:
+        stripped = frontmatter_line.strip()
         if stripped == "---":
             break
         if ":" not in stripped:
@@ -153,8 +155,8 @@ def _strip_frontmatter(contents: str) -> str:
     lines = contents.splitlines()
     if not lines or lines[0].strip() != "---":
         return contents.strip()
-    for index, line in enumerate(lines[1:], start=1):
-        if line.strip() == "---":
+    for index, frontmatter_line in enumerate(lines[1:], start=1):
+        if frontmatter_line.strip() == "---":
             return "\n".join(lines[index + 1 :]).strip()
     return contents.strip()
 

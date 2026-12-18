@@ -84,56 +84,59 @@ class ToolRegistry:
         self._max_chars = max_chars
         # 落了盘才知道往哪儿写。不给也能跑，只是超长结果砍掉就真没了。
         self._output_sink = output_sink
-        self._tools: dict[str, Tool] = {}
+        self._tools_by_name: dict[str, Tool] = {}
         # 校验器跟着工具一起建：Schema 只在注册时编译一次，调用时不再重复解析。
-        self._validators: dict[str, Draft202012Validator] = {}
+        self._validators_by_name: dict[str, Draft202012Validator] = {}
 
     # -- 注册 ---------------------------------------------------------------
 
-    def register(self, tool: Tool) -> None:
+    def register_tool(self, tool: Tool) -> None:
         """登记一个工具。重名、缺 name/parameters、Schema 非法都在这里失败。"""
         definition = tool.definition  # 缺 name / parameters 时在属性里抛 ValueError
         name = definition.name
-        if name in self._tools:
-            owner = type(self._tools[name]).__name__
-            raise ValueError(f"工具名重复：{name!r}，已被 {owner} 占用")
+        if name in self._tools_by_name:
+            registered_tool_class = type(self._tools_by_name[name]).__name__
+            raise ValueError(f"工具名重复：{name!r}，已被 {registered_tool_class} 占用")
 
         try:
             Draft202012Validator.check_schema(definition.parameters)
-        except SchemaError as exc:
+        except SchemaError as caught_error:
             raise ValueError(
-                f"{name} 的 parameters 不是合法 JSON Schema：{exc.message}"
-            ) from exc
+                f"{name} 的 parameters 不是合法 JSON Schema：{caught_error.message}"
+            ) from caught_error
 
-        self._tools[name] = tool
-        self._validators[name] = Draft202012Validator(definition.parameters)
+        self._tools_by_name[name] = tool
+        self._validators_by_name[name] = Draft202012Validator(definition.parameters)
 
     # -- 给模型看的声明 -----------------------------------------------------
 
-    def definitions(self) -> list[ToolDefinition]:
+    def get_tool_definitions(self) -> list[ToolDefinition]:
         """发给模型的 tools 数组。主循环每次调用都拿这份快照。"""
-        return [tool.definition for tool in self._tools.values()]
+        return [tool.definition for tool in self._tools_by_name.values()]
 
-    def names(self) -> tuple[str, ...]:
-        return tuple(self._tools)
+    def get_tool_names(self) -> tuple[str, ...]:
+        return tuple(self._tools_by_name)
 
     def __len__(self) -> int:
-        return len(self._tools)
+        return len(self._tools_by_name)
 
     def __contains__(self, name: object) -> bool:
-        return name in self._tools
+        return name in self._tools_by_name
 
     # -- 执行 ---------------------------------------------------------------
 
-    async def execute(self, call: ToolCallBlock) -> ToolResultBlock:
+    async def execute_tool_call(self, call: ToolCallBlock) -> ToolResultBlock:
         """执行一次工具调用，返回可以直接回填给模型的内容块。
 
         tool_call_id 用的就是 call.id —— 配对凭证必须原样传回，
         否则所有数据结构都合法，只有模型会拿着 A 的结果去推理 B。
         """
-        return (await self._run(call.name, call.arguments)).to_block(call.id)
+        result = await self._execute_tool(call.name, call.arguments)
+        return _tool_result_to_block(result, call.id)
 
-    async def execute_all(self, calls: Sequence[ToolCallBlock]) -> tuple[ToolResultBlock, ...]:
+    async def execute_tool_calls(
+        self, calls: Sequence[ToolCallBlock]
+    ) -> tuple[ToolResultBlock, ...]:
         """连续的只读调用分批并行。写入前等待读完，写入后才开始下一批。"""
         results: list[ToolResultBlock] = []
         parallel_calls: list[ToolCallBlock] = []
@@ -141,48 +144,48 @@ class ToolRegistry:
         async def execute_pending_reads() -> None:
             if parallel_calls:
                 # gather 按传入顺序返回，即使后面的读操作先完成也不会错位。
-                reads = (self.execute(call) for call in parallel_calls)
-                results.extend(await asyncio.gather(*reads))
+                pending_reads = (self.execute_tool_call(call) for call in parallel_calls)
+                results.extend(await asyncio.gather(*pending_reads))
                 parallel_calls.clear()
 
         for call in calls:
-            tool = self._tools.get(call.name)
+            tool = self._tools_by_name.get(call.name)
             if tool is not None and tool.can_run_in_parallel:
                 parallel_calls.append(call)
                 if len(parallel_calls) == _MAX_PARALLEL_CALLS:
                     await execute_pending_reads()
             else:
                 await execute_pending_reads()
-                results.append(await self.execute(call))
+                results.append(await self.execute_tool_call(call))
         await execute_pending_reads()
         return tuple(results)
 
-    async def _run(self, name: str, raw_args: str) -> ToolResult:
+    async def _execute_tool(self, name: str, tool_arguments_json: str) -> ToolResult:
         # 1) 查表：模型偶尔会凭空点一个不存在的工具，把可用清单给它，它下一轮就能改。
-        tool = self._tools.get(name)
+        tool = self._tools_by_name.get(name)
         if tool is None:
-            available = "、".join(self._tools) or "（当前没有注册任何工具）"
-            return ToolResult.fail(f"没有名为 {name!r} 的工具。当前可用：{available}")
+            available_tool_names = "、".join(self._tools_by_name) or "（当前没有注册任何工具）"
+            return ToolResult.fail(f"没有名为 {name!r} 的工具。当前可用：{available_tool_names}")
 
         # 2) 解析：arguments 是 JSON 字符串；部分服务在无参数时回空串，等价于 {}。
-        args, problem = _parse_tool_arguments(raw_args)
-        if problem is not None:
-            return ToolResult.fail(problem)
+        tool_arguments, argument_error = _parse_tool_arguments(tool_arguments_json)
+        if argument_error is not None:
+            return ToolResult.fail(argument_error)
 
         # 3) 校验：用工具自己的 parameters，和发给模型的是同一份，不会漂。
-        problem = self._validate(name, args)
-        if problem is not None:
-            return ToolResult.fail(problem)
+        argument_error = self._validate_tool_arguments(name, tool_arguments)
+        if argument_error is not None:
+            return ToolResult.fail(argument_error)
 
         # 4) 执行 + 超时 + 5) 兜异常：三类结果分开，责任归属才看得清。
         #    权限判断不在这里，见文件开头：需要审批时由工具自己 await，不经过 registry。
         #    超时直接读工具的声明：默认值在 Tool 基类，shell 覆写成 1 小时。
         limit = tool.tool_timeout_s
         try:
-            result = await asyncio.wait_for(tool.run(args), timeout=limit)
-        except ToolError as exc:
+            result = await asyncio.wait_for(tool.run(tool_arguments), timeout=limit)
+        except ToolError as caught_error:
             # 意料之中的坏输入，消息本身就能指导模型换条路。
-            return ToolResult.fail(str(exc))
+            return ToolResult.fail(str(caught_error))
         except TimeoutError:
             # 超时只说明"没等到结果"，不说明"没执行"——请求可能已经送达并生效。
             # 所以文案是"结果未知 + 先确认现状"，而不是"换个方式再试"：
@@ -199,43 +202,62 @@ class ToolRegistry:
             )
 
         # 6) 截断：仍是正常结果，只是可能不完整；truncated 供 UI 标一句。
-        return _fit(result, self._max_chars, self._output_sink, name)
+        return _truncate_tool_result(result, self._max_chars, self._output_sink, name)
 
-    def _validate(self, name: str, args: Mapping[str, object]) -> str | None:
+    def _validate_tool_arguments(
+        self, name: str, tool_arguments: Mapping[str, object]
+    ) -> str | None:
         """返回第一处错误的说明，全通过则返回 None。
 
         只报第一处：一次改一个，模型更容易改对；把五条错误一起塞回去，
         小模型往往会连着改错三处。
         """
-        validator = self._validators[name]
-        errors = sorted(validator.iter_errors(dict(args)), key=_error_sort_key)
+        validator = self._validators_by_name[name]
+        errors = sorted(validator.iter_errors(dict(tool_arguments)), key=_build_error_sort_key)
         if not errors:
             return None
-        first = errors[0]
-        where = ".".join(str(p) for p in first.absolute_path) or "(根)"
-        return f"参数不合法：{where} → {first.message}"
+        first_validation_error = errors[0]
+        argument_path = (
+            ".".join(str(path_segment) for path_segment in first_validation_error.absolute_path)
+            or "(根)"
+        )
+        return f"参数不合法：{argument_path} → {first_validation_error.message}"
 
 
-def _error_sort_key(error: object) -> str:
+def _tool_result_to_block(result: ToolResult, tool_call_id: str) -> ToolResultBlock:
+    """原样保留调用 ID，确保模型能把结果配对到对应的工具调用。"""
+    return ToolResultBlock(
+        tool_call_id=tool_call_id, content=result.content, is_error=result.is_error
+    )
+
+
+def _build_error_sort_key(error: object) -> str:
     """让"报第一处"稳定：按参数路径排序，而不是依赖 schema 内部的遍历顺序。"""
-    task = getattr(error, "absolute_path", ())
-    return ".".join(str(p) for p in task)
+    error_path = getattr(error, "absolute_path", ())
+    return ".".join(str(path_segment) for path_segment in error_path)
 
 
-def _parse_tool_arguments(raw: str) -> tuple[dict[str, object], str | None]:
+def _parse_tool_arguments(tool_arguments_json: str) -> tuple[dict[str, object], str | None]:
     """JSON 字符串 → dict。失败时返回 (空 dict, 原因)，由调用方转成失败结果。"""
-    if not raw.strip():
+    if not tool_arguments_json.strip():
         return {}, None
     try:
-        value = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        return {}, f"arguments 不是合法 JSON（{exc.msg}，位置 {exc.pos}）：{raw[:200]}"
+        value = json.loads(tool_arguments_json)
+    except json.JSONDecodeError as caught_error:
+        return (
+            {},
+            f"arguments 不是合法 JSON（{caught_error.msg}，位置 {caught_error.pos}）："
+            f"{tool_arguments_json[:200]}",
+        )
     if not isinstance(value, dict):
-        return {}, f"arguments 必须是 JSON 对象，收到 {type(value).__name__}：{raw[:200]}"
+        return (
+            {},
+            f"arguments 必须是 JSON 对象，收到 {type(value).__name__}：{tool_arguments_json[:200]}",
+        )
     return value, None
 
 
-def _fit(
+def _truncate_tool_result(
     result: ToolResult,
     max_chars: int,
     output_sink: OutputSink | None,

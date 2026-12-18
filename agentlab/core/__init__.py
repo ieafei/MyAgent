@@ -1,27 +1,14 @@
-"""core：agent 的内核——数据契约、文本工具、过程事件、上下文预算、主循环。
+"""核心契约、事件与上下文。访问主循环时才加载模型和工具依赖。"""
 
-这些原本散在 `agentlab/` 顶层，收进一个包后，外层只剩 `__init__.py` 和五个子包
-（`assembly` / `cli` / `llm` / `storage` / `tools`）。分层自底向上：
+from typing import TYPE_CHECKING
 
-    types / textutil              零依赖，最底层
-    events / context               只依赖 types
-    agent                          主循环，把上面串起来，并依赖 llm / tools
-
-注意：`agent` 依赖 `llm` 和 `tools`，所以严格说 `core` 不是"无依赖地基"——它是
-"agent 的内核"，把执行层（llm / tools / storage）当适配器来用。真正的零依赖只有
-`types` / `textutil` 两个。
-"""
-
-from __future__ import annotations
-
-from .agent import Agent, StepLimitError
 from .context import (
     DEFAULT_BUDGET_TOKENS,
     DEFAULT_KEEP_RECENT,
     DEFAULT_TOOL_KEEP_CHARS,
     CompactionResult,
-    compact,
-    estimate_messages,
+    compact_messages,
+    estimate_message_tokens,
     estimate_tokens,
 )
 from .events import (
@@ -45,8 +32,20 @@ from .types import (
     ToolDefinition,
     ToolResultBlock,
     Usage,
-    pair_span,
+    get_message_group_size,
 )
+
+if TYPE_CHECKING:
+    from .agent import Agent, StepLimitError
+
+
+def __getattr__(name: str) -> object:
+    if name in {"Agent", "StepLimitError"}:
+        from . import agent
+
+        return getattr(agent, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 __all__ = [
     "Agent",
@@ -61,7 +60,7 @@ __all__ = [
     "EventHandler",
     "CompactionResult",
     "Message",
-    "pair_span",
+    "get_message_group_size",
     "Role",
     "StepLimitError",
     "StepStarted",
@@ -73,8 +72,8 @@ __all__ = [
     "ToolDefinition",
     "ToolResultBlock",
     "Usage",
-    "compact",
-    "estimate_messages",
+    "compact_messages",
+    "estimate_message_tokens",
     "estimate_tokens",
     "flatten_and_clip",
     "strip_unencodable",

@@ -52,20 +52,22 @@ MAX_GREP_MATCHES = 50
 """
 
 
-def _get_str_arg(args: Mapping[str, object], key: str, default: str | None = None) -> str:
+def _get_string_argument(
+    tool_arguments: Mapping[str, object], key: str, default: str | None = None
+) -> str:
     """取字符串参数。
 
     参数进来前 registry 已按 JSON Schema 校验过，所以这里的分支正常永不触发；
     留着是因为 Tool.run 也可能被直接调用（测试），且显式收窄类型能省掉 cast。
     """
-    value = args.get(key, default)
+    value = tool_arguments.get(key, default)
     if not isinstance(value, str):
         raise ToolError(f"参数 {key} 缺失或不是字符串")
     return value
 
 
-def _get_int_arg(args: Mapping[str, object], key: str, default: int) -> int:
-    value = args.get(key, default)
+def _get_integer_argument(tool_arguments: Mapping[str, object], key: str, default: int) -> int:
+    value = tool_arguments.get(key, default)
     # bool 是 int 的子类，True 会被当成 1；显式排掉，免得 offset=True 静默生效。
     if isinstance(value, bool) or not isinstance(value, int):
         raise ToolError(f"参数 {key} 缺失或不是整数")
@@ -74,24 +76,26 @@ def _get_int_arg(args: Mapping[str, object], key: str, default: int) -> int:
 
 def _read_text(path: Path, workspace: Workspace) -> str:
     """阻塞读：存在性 / 目录 / 大小 / 二进制 / 编码，五道检查后再解码。"""
-    shown = workspace.display(path)
+    display_path = workspace.get_display_path(path)
     if not path.exists():
-        raise ToolError(f"文件不存在：{shown}")
+        raise ToolError(f"文件不存在：{display_path}")
     if path.is_dir():
-        raise ToolError(f"{shown} 是目录；看目录内容请用 list_files")
+        raise ToolError(f"{display_path} 是目录；看目录内容请用 list_files")
     data = path.read_bytes()
     if len(data) > MAX_FILE_BYTES:
         raise ToolError(
-            f"{shown} 太大（{len(data):,} 字节，上限 {MAX_FILE_BYTES:,}）。"
+            f"{display_path} 太大（{len(data):,} 字节，上限 {MAX_FILE_BYTES:,}）。"
             "先用 grep 定位，再用 read_file 的 offset/limit 局部读。"
         )
     if b"\x00" in data[:4096]:
-        raise ToolError(f"{shown} 看起来是二进制文件（前 4KB 含 NUL 字节）；read_file 只读文本")
+        raise ToolError(
+            f"{display_path} 看起来是二进制文件（前 4KB 含 NUL 字节）；read_file 只读文本"
+        )
     try:
         return data.decode("utf-8")
-    except UnicodeDecodeError as exc:
+    except UnicodeDecodeError as caught_error:
         raise ToolError(
-            f"{shown} 不是 UTF-8 文本（第 {exc.start} 字节解码失败）。"
+            f"{display_path} 不是 UTF-8 文本（第 {caught_error.start} 字节解码失败）。"
             "如果它是 GBK 之类的编码，需要先转换。"
         ) from None
 
@@ -171,21 +175,21 @@ class ReadFile(_WorkspaceTool):
         "additionalProperties": False,
     }
 
-    async def run(self, args: Mapping[str, object]) -> ToolResult:
-        path = self._workspace.resolve(_get_str_arg(args, "path"))
-        offset = _get_int_arg(args, "offset", 1)
-        limit = _get_int_arg(args, "limit", MAX_READ_LINES)
+    async def run(self, tool_arguments: Mapping[str, object]) -> ToolResult:
+        path = self._workspace.resolve_path(_get_string_argument(tool_arguments, "path"))
+        offset = _get_integer_argument(tool_arguments, "offset", 1)
+        limit = _get_integer_argument(tool_arguments, "limit", MAX_READ_LINES)
 
         text = await asyncio.to_thread(_read_text, path, self._workspace)
         lines = text.splitlines()
         total = len(lines)
-        shown = self._workspace.display(path)
+        display_path = self._workspace.get_display_path(path)
 
         if total == 0:
-            return ToolResult.success(f"{shown} 是空文件（0 字节）")
+            return ToolResult.success(f"{display_path} 是空文件（0 字节）")
         if offset > total:
             raise ToolError(
-                f"{shown} 只有 {total} 行，offset={offset} 超出末尾；"
+                f"{display_path} 只有 {total} 行，offset={offset} 超出末尾；"
                 f"要看结尾请用 offset={max(1, total - limit + 1)}"
             )
 
@@ -193,7 +197,7 @@ class ReadFile(_WorkspaceTool):
         end = offset - 1 + len(chunk)
 
         # 头部是分页的路标：没有它，模型不知道自己在哪一段，也不知道还有没有下文。
-        header = f"{shown}  第 {offset}–{end} 行 / 共 {total} 行"
+        header = f"{display_path}  第 {offset}–{end} 行 / 共 {total} 行"
         tips: list[str] = []
         if offset > 1:
             tips.append(f"前面还有 {offset - 1} 行")
@@ -220,10 +224,10 @@ class WriteFile(_WorkspaceTool):
         "additionalProperties": False,
     }
 
-    async def run(self, args: Mapping[str, object]) -> ToolResult:
-        path = self._workspace.resolve(_get_str_arg(args, "path"))
-        content = _get_str_arg(args, "content")
-        shown = self._workspace.display(path)
+    async def run(self, tool_arguments: Mapping[str, object]) -> ToolResult:
+        path = self._workspace.resolve_path(_get_string_argument(tool_arguments, "path"))
+        content = _get_string_argument(tool_arguments, "content")
+        display_path = self._workspace.get_display_path(path)
 
         original_file_stat = _get_file_metadata(path)
         await _write_text(path, content, original_file_stat)
@@ -231,7 +235,8 @@ class WriteFile(_WorkspaceTool):
         action = "已覆盖" if original_file_stat else "已新建"
         detail = f"，原来 {original_file_stat.st_size:,} 字节" if original_file_stat else ""
         return ToolResult.success(
-            f"{action} {shown}（{len(content.splitlines())} 行，{len(content)} 字符{detail}）"
+            f"{action} {display_path}（{len(content.splitlines())} 行，"
+            f"{len(content)} 字符{detail}）"
         )
 
 
@@ -252,38 +257,38 @@ class EditFile(_WorkspaceTool):
         "additionalProperties": False,
     }
 
-    async def run(self, args: Mapping[str, object]) -> ToolResult:
-        path = self._workspace.resolve(_get_str_arg(args, "path"))
-        old = _get_str_arg(args, "old_text")
-        new = _get_str_arg(args, "new_text")
-        shown = self._workspace.display(path)
+    async def run(self, tool_arguments: Mapping[str, object]) -> ToolResult:
+        path = self._workspace.resolve_path(_get_string_argument(tool_arguments, "path"))
+        old_text = _get_string_argument(tool_arguments, "old_text")
+        new_text = _get_string_argument(tool_arguments, "new_text")
+        display_path = self._workspace.get_display_path(path)
 
-        if not old:
+        if not old_text:
             raise ToolError("old_text 不能为空；要整体替换请用 write_file")
-        if old == new:
+        if old_text == new_text:
             raise ToolError("old_text 与 new_text 完全一样，这次调用不会产生任何改动")
 
         original_file_stat = _get_file_metadata(path)
         if original_file_stat is None:
-            raise ToolError(f"文件不存在：{shown}")
+            raise ToolError(f"文件不存在：{display_path}")
         text = await asyncio.to_thread(_read_text, path, self._workspace)
-        hits = text.count(old)
+        hits = text.count(old_text)
         if hits == 0:
             raise ToolError(
-                f"在 {shown} 里没找到 old_text。请先用 read_file 确认原文："
+                f"在 {display_path} 里没找到 old_text。请先用 read_file 确认原文："
                 "缩进、空行、行尾空格、引号必须完全一致。"
             )
         if hits > 1:
             raise ToolError(
-                f"old_text 在 {shown} 里出现了 {hits} 次，无法确定改哪一处。"
+                f"old_text 在 {display_path} 里出现了 {hits} 次，无法确定改哪一处。"
                 "请把它扩大到能唯一定位，例如带上相邻的一两行。"
             )
 
-        line_no = text[: text.index(old)].count("\n") + 1
-        updated = text.replace(old, new, 1)
+        line_number = text[: text.index(old_text)].count("\n") + 1
+        updated = text.replace(old_text, new_text, 1)
         await _write_text(path, updated, original_file_stat)
         return ToolResult.success(
-            f"已修改 {shown}（从第 {line_no} 行起替换 1 处；"
+            f"已修改 {display_path}（从第 {line_number} 行起替换 1 处；"
             f"文件现在 {len(updated.splitlines())} 行）"
         )
 
@@ -310,26 +315,26 @@ class ListFiles(_WorkspaceTool):
         "additionalProperties": False,
     }
 
-    async def run(self, args: Mapping[str, object]) -> ToolResult:
-        base = self._workspace.resolve(_get_str_arg(args, "path", "."))
-        depth = _get_int_arg(args, "depth", 2)
-        shown = self._workspace.display(base)
+    async def run(self, tool_arguments: Mapping[str, object]) -> ToolResult:
+        base = self._workspace.resolve_path(_get_string_argument(tool_arguments, "path", "."))
+        depth = _get_integer_argument(tool_arguments, "depth", 2)
+        display_path = self._workspace.get_display_path(base)
 
         if base.is_file():
-            raise ToolError(f"{shown} 是文件；看单个文件请用 read_file")
+            raise ToolError(f"{display_path} 是文件；看单个文件请用 read_file")
         if not base.exists():
-            raise ToolError(f"目录不存在：{shown}")
+            raise ToolError(f"目录不存在：{display_path}")
 
-        entries, capped = await asyncio.to_thread(self._walk, base, depth)
+        entries, capped = await asyncio.to_thread(self._list_directory_entries, base, depth)
         if not entries:
-            return ToolResult.success(f"{shown} 是空目录（已跳过 .git/.venv 等）")
+            return ToolResult.success(f"{display_path} 是空目录（已跳过 .git/.venv 等）")
 
         summary = f"共 {len(entries)} 项"
         if capped:
             summary += f"（已到上限 {MAX_LIST_ENTRIES}，用更具体的 path 缩小）"
         return ToolResult.success("\n".join(entries) + "\n" + summary)
 
-    def _walk(self, base: Path, depth: int) -> tuple[list[str], bool]:
+    def _list_directory_entries(self, base: Path, depth: int) -> tuple[list[str], bool]:
         """深度优先、最多 depth 层。返回 (条目, 是否被上限截断)。
 
         必须是深度优先：`src/` 的下一行就该是 `src/app.py`，
@@ -337,36 +342,36 @@ class ListFiles(_WorkspaceTool):
         """
         entries: list[str] = []
 
-        def collect(directory: Path, level: int) -> bool:
+        def collect_directory_entries(directory: Path, level: int) -> bool:
             """递归一层；返回 True 表示触到条目上限，需要一路往回收。"""
             # 目录在前、同类按名字排：输出稳定，模型才能对比两次列目录的差异。
             try:
                 children = sorted(
-                    directory.iterdir(), key=lambda p: (p.is_file(), p.name.lower())
+                    directory.iterdir(), key=lambda entry: (entry.is_file(), entry.name.lower())
                 )
             except PermissionError:
                 # 别人的私有目录（/tmp/systemd-private-*、~/.cache 里的 0700）
                 # 不该让整条 list_files 失败：跳过一个目录，比列不出其余 99 个有用。
                 return False
             for child in children:
-                rel = child.relative_to(self._workspace.root).as_posix()
+                relative_path = child.relative_to(self._workspace.root).as_posix()
                 if child.is_dir():
                     if child.name in IGNORE_DIRS:
                         continue
-                    entries.append(rel + "/")
-                    if level + 1 < depth and collect(child, level + 1):
+                    entries.append(relative_path + "/")
+                    if level + 1 < depth and collect_directory_entries(child, level + 1):
                         return True
                 else:
-                    entries.append(rel)
+                    entries.append(relative_path)
                 if len(entries) >= MAX_LIST_ENTRIES:
                     return True
             return False
 
         try:
-            truncated = collect(base, 0)
-        except OSError as exc:
+            truncated = collect_directory_entries(base, 0)
+        except OSError as caught_error:
             raise ToolError(
-                f"读目录失败：{self._workspace.display(base)}（{exc.strerror}）"
+                f"读目录失败：{self._workspace.get_display_path(base)}（{caught_error.strerror}）"
             ) from None
         return entries, truncated
 
@@ -395,23 +400,23 @@ class Grep(_WorkspaceTool):
         "additionalProperties": False,
     }
 
-    async def run(self, args: Mapping[str, object]) -> ToolResult:
-        pattern = _get_str_arg(args, "pattern")
-        base = self._workspace.resolve(_get_str_arg(args, "path", "."))
-        glob = _get_str_arg(args, "glob", "") or None
-        max_matches = _get_int_arg(args, "max_matches", MAX_GREP_MATCHES)
+    async def run(self, tool_arguments: Mapping[str, object]) -> ToolResult:
+        pattern = _get_string_argument(tool_arguments, "pattern")
+        base = self._workspace.resolve_path(_get_string_argument(tool_arguments, "path", "."))
+        glob = _get_string_argument(tool_arguments, "glob", "") or None
+        max_matches = _get_integer_argument(tool_arguments, "max_matches", MAX_GREP_MATCHES)
 
         try:
             regex = re.compile(pattern)
-        except re.error as exc:
+        except re.error as caught_error:
             raise ToolError(
-                f"正则不合法：{exc}。要搜字面量里的特殊字符，请先转义（\\. \\[ \\]）。"
+                f"正则不合法：{caught_error}。要搜字面量里的特殊字符，请先转义（\\. \\[ \\]）。"
             ) from None
         if not base.exists():
-            raise ToolError(f"路径不存在：{self._workspace.display(base)}")
+            raise ToolError(f"路径不存在：{self._workspace.get_display_path(base)}")
 
         hits, scanned, capped = await asyncio.to_thread(
-            self._search, base, regex, glob, max_matches
+            self._search_files, base, regex, glob, max_matches
         )
         if not hits:
             scope = f"glob={glob!r}" if glob else "全部文本文件"
@@ -425,7 +430,7 @@ class Grep(_WorkspaceTool):
             tail = f"\n（已到上限 {max_matches} 条，可能还有更多：加上 glob 或收紧 pattern）"
         return ToolResult.success(f"匹配 {len(hits)} 处：\n{body}{tail}")
 
-    def _search(
+    def _search_files(
         self,
         base: Path,
         regex: re.Pattern[str],
@@ -434,7 +439,7 @@ class Grep(_WorkspaceTool):
     ) -> tuple[list[str], int, bool]:
         """返回 (命中行, 扫描文件数, 是否触顶)。二进制与超大文件直接跳过。"""
         hits: list[str] = []
-        files = self._workspace.files(base, glob)
+        files = self._workspace.list_matching_files(base, glob)
         for path in files:
             try:
                 data = path.read_bytes()
@@ -446,10 +451,12 @@ class Grep(_WorkspaceTool):
                 text = data.decode("utf-8")
             except UnicodeDecodeError:
                 continue
-            for lineno, line in enumerate(text.splitlines(), 1):
-                if regex.search(line):
-                    snippet = line.strip()[:200]  # 压缩过的单行文件可能长达几万字符
-                    hits.append(f"{self._workspace.display(path)}:{lineno}: {snippet}")
+            for line_number, file_line in enumerate(text.splitlines(), 1):
+                if regex.search(file_line):
+                    snippet = file_line.strip()[:200]  # 压缩过的单行文件可能长达几万字符
+                    hits.append(
+                        f"{self._workspace.get_display_path(path)}:{line_number}: {snippet}"
+                    )
                     if len(hits) >= max_matches:
                         return hits, len(files), True
         return hits, len(files), False

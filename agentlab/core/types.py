@@ -112,7 +112,7 @@ class Message:
 
     assistant 的一步里可以同时有解释和多个工具调用：
 
-        Message.assistant(
+        Message.create_assistant_message(
             TextBlock("我先看看目录"),
             ToolCallBlock(id="c1", name="list_files", arguments='{"path": "."}'),
             ToolCallBlock(id="c2", name="read_file",  arguments='{"path": "a.py"}'),
@@ -127,56 +127,35 @@ class Message:
     # -- 构造器：覆盖 95% 的调用场景 --------------------------------------
 
     @classmethod
-    def system(cls, text: str) -> "Message":
+    def create_system_message(cls, text: str) -> "Message":
         return cls(role="system", content=(TextBlock(text),))
 
     @classmethod
-    def user(cls, text: str) -> "Message":
+    def create_user_message(cls, text: str) -> "Message":
         return cls(role="user", content=(TextBlock(text),))
 
     @classmethod
-    def assistant(cls, *blocks: ContentBlock) -> "Message":
+    def create_assistant_message(cls, *blocks: ContentBlock) -> "Message":
         return cls(role="assistant", content=blocks)
 
     @classmethod
-    def tool(cls, block: ToolResultBlock) -> "Message":
+    def create_tool_message(cls, block: ToolResultBlock) -> "Message":
         """一条工具结果 = 一条 role="tool" 消息（OpenAI 的形态）。"""
         return cls(role="tool", content=(block,))
 
-    @classmethod
-    def from_tool_results(cls, blocks: tuple[ToolResultBlock, ...]) -> tuple["Message", ...]:
-        """一批工具结果 → 一批 tool 消息。
-
-        注意返回的是**元组**，因为 OpenAI 要求一个 tool_call 对应一条
-        role="tool" 消息，缺一条就 400。批量调用时用：
-            history.extend(Message.from_tool_results(blocks))
-        这个函数的存在就是为了不让人"算完一个填一个"。
-
-        名字带 from_ 前缀：它是**构造器**，不要和实例方法 tool_results()
-        搞混 —— 那个是读一条消息里已有的结果。
-        """
-        return tuple(cls.tool(b) for b in blocks)
-
     # -- 视图方法：让调用方不用自己 isinstance 判断 ------------------------
 
-    def text(self) -> str:
+    def get_text(self) -> str:
         """拼接所有文本块。日志、标题、兜底展示都用它。"""
-        return "".join(b.text for b in self.content if isinstance(b, TextBlock))
+        return "".join(block.text for block in self.content if isinstance(block, TextBlock))
 
-    def tool_calls(self) -> tuple[ToolCallBlock, ...]:
+    def get_tool_calls(self) -> tuple[ToolCallBlock, ...]:
         """这一步要执行哪些工具调用 —— 主循环靠它决定"继续还是收工"。"""
-        return tuple(b for b in self.content if isinstance(b, ToolCallBlock))
+        return tuple(block for block in self.content if isinstance(block, ToolCallBlock))
 
-    def tool_results(self) -> tuple[ToolResultBlock, ...]:
-        """读取消息里的工具结果。
-
-        三个视图与三个内容块一一对应，命名只差 Block 后缀：
-            text()          → TextBlock
-            tool_calls()    → ToolCallBlock
-            tool_results()  → ToolResultBlock
-        造消息请用类方法 Message.from_tool_results()。
-        """
-        return tuple(b for b in self.content if isinstance(b, ToolResultBlock))
+    def get_tool_results(self) -> tuple[ToolResultBlock, ...]:
+        """读取消息里的工具结果。"""
+        return tuple(block for block in self.content if isinstance(block, ToolResultBlock))
 
 
 # ---------------------------------------------------------------------------
@@ -291,14 +270,14 @@ class AgentResult:
     """最后一轮模型的思考。中间各轮的思考在日志 [think] 里，这里只留收尾那条。"""
 
 
-def pair_span(messages: Sequence[Message], index: int) -> int:
+def get_message_group_size(messages: Sequence[Message], index: int) -> int:
     """从 `index` 起，这一条连同必须一起走的兄弟，一共几条。
 
     `assistant(tool_calls)` 后面必须紧跟它的 `tool` 消息，只删一半就是非法历史。
-    裁剪逻辑（`context.compact` 按 token、`storage.Session.trim` 按条数）共用这一条规则，
+    上下文按 token 裁剪，会话按条数裁剪，两者共用这一条规则，
     所以放在数据契约里，而不是各自内联一份。
     """
-    if messages[index].role != "assistant" or not messages[index].tool_calls():
+    if messages[index].role != "assistant" or not messages[index].get_tool_calls():
         return 1
     span = 1
     while index + span < len(messages) and messages[index + span].role == "tool":
@@ -311,7 +290,7 @@ __all__ = [
     "Completion",
     "ContentBlock",
     "Message",
-    "pair_span",
+    "get_message_group_size",
     "Role",
     "StopReason",
     "TextBlock",

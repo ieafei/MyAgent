@@ -72,7 +72,7 @@ class CommandPolicy:
     rules: tuple[CommandRule, ...] = ()
 
     @classmethod
-    def load(cls, path: Path = DEFAULT_POLICY_PATH) -> CommandPolicy:
+    def load_policy(cls, path: Path = DEFAULT_POLICY_PATH) -> CommandPolicy:
         """读规则文件。文件不存在就返回空规则（等价于全部默认问）。
 
         坏行（decision 不认识、缺前缀）只记警告、跳过；但**自检不符**（`?` 示例没命中、
@@ -89,22 +89,22 @@ class CommandPolicy:
         not_match_examples: list[str] = []
 
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-        for line_number, raw in enumerate(lines, start=1):
-            line = raw.strip()
-            if not line or line.startswith("#"):
+        for line_number, original_line in enumerate(lines, start=1):
+            rule_text = original_line.strip()
+            if not rule_text or rule_text.startswith("#"):
                 continue
 
-            if raw[:1] in (" ", "\t"):
+            if original_line[:1] in (" ", "\t"):
                 # 缩进行 = 上一条规则的自检（? / !）。
-                if line.startswith("?"):
-                    match_examples.append(line[1:].strip())
-                elif line.startswith("!"):
-                    not_match_examples.append(line[1:].strip())
+                if rule_text.startswith("?"):
+                    match_examples.append(rule_text[1:].strip())
+                elif rule_text.startswith("!"):
+                    not_match_examples.append(rule_text[1:].strip())
                 else:
                     log.warning(
                         "[command_policy] 跳过第 %d 行（缩进行应为 ? 或 ! 开头）：%s",
                         line_number,
-                        raw,
+                        original_line,
                     )
                 continue
 
@@ -115,7 +115,7 @@ class CommandPolicy:
                 )
                 parsed_rules.append(current_rule)
 
-            current_rule = _parse_rule_line(line, line_number)
+            current_rule = _parse_rule_line(rule_text, line_number)
             current_rule_line = line_number
             match_examples = []
             not_match_examples = []
@@ -128,7 +128,7 @@ class CommandPolicy:
 
         return cls(rules=tuple(parsed_rules))
 
-    def decide(self, command: str) -> tuple[Decision, str]:
+    def evaluate_command(self, command: str) -> tuple[Decision, str]:
         """判一条命令，返回 (决策, 原因)。forbidden 时原因非空，allow/prompt 恒为空。
 
         先判内置危险正则（永远拒），再按用户规则取最严格者，无命中则 `prompt`（问人）。
@@ -140,7 +140,7 @@ class CommandPolicy:
         command_tokens = tuple(command.split())
         strictest_rule: CommandRule | None = None
         for rule in self.rules:
-            if _prefix_matches(command_tokens, rule.prefix):
+            if _has_command_prefix(command_tokens, rule.prefix):
                 if (
                     strictest_rule is None
                     or _DECISION_SEVERITY[rule.decision]
@@ -153,9 +153,9 @@ class CommandPolicy:
         return (strictest_rule.decision, strictest_rule.justification)
 
 
-def _parse_rule_line(line: str, line_number: int) -> CommandRule | None:
+def _parse_rule_line(rule_text: str, line_number: int) -> CommandRule | None:
     """把一行规则解析成 CommandRule；格式不对返回 None（调用方记警告跳过）。"""
-    words = line.split()
+    words = rule_text.split()
     decision = _parse_decision(words[0])
     rest_of_line = words[1:]
     if "@" in rest_of_line:
@@ -169,7 +169,7 @@ def _parse_rule_line(line: str, line_number: int) -> CommandRule | None:
         log.warning(
             "[command_policy] 跳过第 %d 行（应为 allow/prompt/forbidden + 命令前缀）：%s",
             line_number,
-            line,
+            rule_text,
         )
         return None
     return CommandRule(decision=decision, prefix=prefix, justification=justification)
@@ -186,7 +186,7 @@ def _parse_decision(value: str) -> Decision | None:
     return None
 
 
-def _prefix_matches(command_tokens: tuple[str, ...], prefix: tuple[str, ...]) -> bool:
+def _has_command_prefix(command_tokens: tuple[str, ...], prefix: tuple[str, ...]) -> bool:
     """命令开头这几个词和前缀完全相等，就算命中。"""
     return command_tokens[: len(prefix)] == prefix
 
@@ -199,13 +199,13 @@ def _validate_self_tests(
 ) -> None:
     """校验一条规则的自检示例：? 必须命中、! 必须不命中，不符抛 ValueError。"""
     for example in match_examples:
-        if not _prefix_matches(tuple(example.split()), rule.prefix):
+        if not _has_command_prefix(tuple(example.split()), rule.prefix):
             raise ValueError(
                 f"command_policy 第 {rule_line} 行规则的自检失败："
                 f"? 示例「{example}」没有命中前缀 {rule.prefix}"
             )
     for example in not_match_examples:
-        if _prefix_matches(tuple(example.split()), rule.prefix):
+        if _has_command_prefix(tuple(example.split()), rule.prefix):
             raise ValueError(
                 f"command_policy 第 {rule_line} 行规则的自检失败："
                 f"! 示例「{example}」不该命中前缀 {rule.prefix}"

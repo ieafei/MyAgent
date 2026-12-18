@@ -22,7 +22,7 @@ dev = [
 ]
 
 [project.scripts]
-agentlab = "agentlab.cli:main"
+agentlab = "agentlab.cli.main:main"
 
 [build-system]
 requires = ["hatchling"]

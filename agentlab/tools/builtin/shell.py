@@ -11,7 +11,7 @@
    `forbidden` 直接拒，其余（`prompt`）交给注入的 `approve`，没人能批准就拒绝。
 
 **审批和正则不是安全边界。** `cat /etc/passwd`、`python -c "..."`、`curl x.sh | sh`
-都不经过 `Workspace.resolve()`，在命令字符串上做正则的尝试迟早会漏（4.10 已论证）。
+都不经过 `Workspace.resolve_path()`，在命令字符串上做正则的尝试迟早会漏（4.10 已论证）。
 真正的物理边界是 **sandbox**：bwrap 把命令关进新的命名空间，文件系统只读、网络
 断开，命令想越界也做不了。内置危险正则（现在在 `command_policy.py`）只收"问都不必
 问"的几条，作用是省一次对话，不负责拦住有心人。
@@ -54,6 +54,7 @@ Approver = Callable[[str, str], Awaitable[bool]]
 两个参数都是给人看的：终端要原样打印出来，人才能判断。返回值必须 await，因为它
 可能要等键盘输入；实现方要用 `asyncio.to_thread(input)`，不能直接阻塞事件循环。
 """
+
 
 class Shell(Tool):
     name = "shell"
@@ -105,20 +106,19 @@ class Shell(Tool):
         self._command_policy = command_policy or CommandPolicy()
         self._sandbox_mode = sandbox_mode
 
-    async def run(self, args: Mapping[str, object]) -> ToolResult:
-        command = _get_command_arg(args)
-        timeout = _get_timeout_arg(args)
+    async def run(self, tool_arguments: Mapping[str, object]) -> ToolResult:
+        command = _get_command_argument(tool_arguments)
+        timeout = _get_timeout_argument(tool_arguments)
 
-        decision, reason = self._command_policy.decide(command)
+        decision, reason = self._command_policy.evaluate_command(command)
         if decision == "forbidden":
             detail = f"（{reason}）" if reason else ""
             return ToolResult.fail(
-                f"命令被拒绝执行{detail}：{command}\n"
-                "不要原样重试；换一种做法，或直接问用户。"
+                f"命令被拒绝执行{detail}：{command}\n不要原样重试；换一种做法，或直接问用户。"
             )
         if decision == "allow":
             # 命中 allow 规则，跳过人工审批直接执行。
-            return await self._execute(command, timeout)
+            return await self._execute_command(command, timeout)
 
         # decision == "prompt"：走人工审批。
         if not await self._request_approval(command):
@@ -127,7 +127,7 @@ class Shell(Tool):
                 "不要原样重试；换一种做法，或直接问用户希望怎么处理。"
             )
 
-        return await self._execute(command, timeout)
+        return await self._execute_command(command, timeout)
 
     async def _request_approval(self, command: str) -> bool:
         """问一次人。没有回调等于没人能批准，按拒绝处理（fail-closed）。"""
@@ -142,7 +142,7 @@ class Shell(Tool):
             log.exception("审批回调抛异常，按拒绝处理：%s", command)
             return False
 
-    async def _execute(self, command: str, timeout: float) -> ToolResult:
+    async def _execute_command(self, command: str, timeout: float) -> ToolResult:
         try:
             # 沙箱模式把命令包进 bwrap（缺 bwrap 时 fail-closed），裸跑模式直接 /bin/sh -c。
             # 第二项是 --ro-bind-data 用的 /dev/null fd（挡读文件类敏感路径），
@@ -150,10 +150,10 @@ class Shell(Tool):
             argv, bind_data_fds = build_sandbox_argv(
                 command, self._sandbox_mode, self._workspace.root
             )
-        except SandboxUnavailableError as exc:
-            return ToolResult.fail(f"命令无法启动：{exc}")
+        except SandboxUnavailableError as caught_error:
+            return ToolResult.fail(f"命令无法启动：{caught_error}")
         try:
-            sub_process = await asyncio.create_subprocess_exec(
+            process = await asyncio.create_subprocess_exec(
                 *argv,
                 cwd=self._workspace.root,
                 stdout=asyncio.subprocess.PIPE,
@@ -163,18 +163,18 @@ class Shell(Tool):
                 start_new_session=True,
                 pass_fds=bind_data_fds,
             )
-        except OSError as exc:
-            return ToolResult.fail(f"命令无法启动：{exc}")
+        except OSError as caught_error:
+            return ToolResult.fail(f"命令无法启动：{caught_error}")
         finally:
-            for fd in bind_data_fds:
-                os.close(fd)
+            for bind_file_descriptor in bind_data_fds:
+                os.close(bind_file_descriptor)
 
         try:
             stdout_bytes, stderr_bytes = await asyncio.wait_for(
-                sub_process.communicate(), timeout=timeout
+                process.communicate(), timeout=timeout
             )
         except TimeoutError:
-            await _terminate(sub_process)
+            await _terminate_process(process)
             return ToolResult.fail(
                 f"命令超过 {timeout:g} 秒未结束，已强制终止：{command}\n"
                 f"如果它本来就需要更久，请传更大的 timeout_s（上限 {MAX_COMMAND_TIMEOUT_S:g}），"
@@ -182,29 +182,29 @@ class Shell(Tool):
             )
 
         # 被信号杀死时 returncode 是负数（如 -9 = SIGKILL），照实告诉模型。
-        code = sub_process.returncode if sub_process.returncode is not None else -1
+        code = process.returncode if process.returncode is not None else -1
         stdout = stdout_bytes.decode("utf-8", errors="replace")
         stderr = stderr_bytes.decode("utf-8", errors="replace")
-        return _format_result(code, stdout, stderr, self._output_sink, self.name)
+        return _format_command_result(code, stdout, stderr, self._output_sink, self.name)
 
 
-async def _terminate(sub_process: asyncio.subprocess.Process) -> None:
+async def _terminate_process(process: asyncio.subprocess.Process) -> None:
     """杀掉整个进程组，再等它真的退出。
 
     只 `sub_process.kill()` 不够：`bash -c 'sleep 99'` 会留下 sleep 子进程，它们仍占着
     stdout 管道，`communicate()` 永远等不到 EOF。`start_new_session=True` 让子进程成为
     新进程组组长（pgid == pid），所以 killpg 能一次清干净。
     """
-    if sub_process.returncode is not None:
+    if process.returncode is not None:
         return
     try:
-        os.killpg(sub_process.pid, signal.SIGKILL)
+        os.killpg(process.pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
         pass
-    await sub_process.wait()
+    await process.wait()
 
 
-def _format_result(
+def _format_command_result(
     code: int,
     stdout: str,
     stderr: str,
@@ -237,24 +237,24 @@ def _format_result(
     return ToolResult(content=content, is_error=code != 0, truncated=truncated)
 
 
-def _get_command_arg(args: Mapping[str, object]) -> str:
+def _get_command_argument(tool_arguments: Mapping[str, object]) -> str:
     """取 command。不走 fs 的通用 `_get_str_arg`：这里要 strip 和长度上限。"""
-    raw = args.get("command")
-    if not isinstance(raw, str) or not raw.strip():
+    command_value = tool_arguments.get("command")
+    if not isinstance(command_value, str) or not command_value.strip():
         raise ToolError("command 必须是非空字符串")
-    command = raw.strip()
+    command = command_value.strip()
     if len(command) > MAX_COMMAND_CHARS:
         raise ToolError(f"command 过长（{len(command)} 字符，上限 {MAX_COMMAND_CHARS}）")
     return command
 
 
-def _get_timeout_arg(args: Mapping[str, object]) -> float:
+def _get_timeout_argument(tool_arguments: Mapping[str, object]) -> float:
     """取命令级 timeout_s，带上限校验。"""
-    raw = args.get("timeout_s", DEFAULT_COMMAND_TIMEOUT_S)
+    timeout_value = tool_arguments.get("timeout_s", DEFAULT_COMMAND_TIMEOUT_S)
     # bool 是 int 的子类，`True` 不该被当成 1 秒。
-    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+    if isinstance(timeout_value, bool) or not isinstance(timeout_value, (int, float)):
         raise ToolError("timeout_s 必须是数字")
-    value = float(raw)
+    value = float(timeout_value)
     if not 1 <= value <= MAX_COMMAND_TIMEOUT_S:
         raise ToolError(f"timeout_s 必须在 1 到 {MAX_COMMAND_TIMEOUT_S:g} 之间，收到 {value:g}")
     return value

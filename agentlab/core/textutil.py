@@ -19,9 +19,9 @@ def strip_unencodable(text: str) -> str:
     先扫一遍再决定要不要重建字符串：绝大多数文本不含这类字符，此时直接返回同一个
     对象，不做全量复制——这个函数会在每条消息、每一轮请求上跑。
     """
-    if not any(0xD800 <= ord(ch) < 0xE000 for ch in text):
+    if not any(0xD800 <= ord(character) < 0xE000 for character in text):
         return text
-    return "".join(ch for ch in text if not 0xD800 <= ord(ch) < 0xE000)
+    return "".join(character for character in text if not 0xD800 <= ord(character) < 0xE000)
 
 
 def flatten_and_clip(text: str, limit: int) -> str:

@@ -34,10 +34,10 @@ def iter_lines(path: Path) -> Iterator[str]:
     if not path.exists():
         return
     with path.open(encoding="utf-8", errors="replace") as file_handle:
-        for line in file_handle:
-            stripped = line.strip()
-            if stripped:
-                yield stripped
+        for json_line in file_handle:
+            trimmed_line = json_line.strip()
+            if trimmed_line:
+                yield trimmed_line
 
 
 __all__ = ["append_lines", "iter_lines"]

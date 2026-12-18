@@ -244,7 +244,7 @@ class AgentRunUsage:
         chosen = path or os.environ.get(PATH_ENV) or DEFAULT_PATH
         self.path = Path(chosen).expanduser()
 
-    def append(self, record: AgentRunRecord) -> None:
+    def append_record(self, record: AgentRunRecord) -> None:
         """追加一条已经造好的记录。目录不存在就建；**写盘失败抛 `OSError`**。
 
         这里不吞异常：账没写成却继续跑，用户会以为有记录。提示与否由调用方决定
@@ -261,7 +261,7 @@ class AgentRunUsage:
         elapsed_ms: int,
     ) -> None:
         """跑完了：抄 `AgentResult` 记一条。"""
-        self.append(
+        self.append_record(
             _agent_result_to_record(
                 result, session_id=session_id, prompt=prompt, elapsed_ms=elapsed_ms
             )
@@ -277,7 +277,7 @@ class AgentRunUsage:
         step_count: int = 0,
     ) -> None:
         """跑挂了：记一条 `success=False`，token 记 0（见模块开头的"下限"说明）。"""
-        self.append(
+        self.append_record(
             _error_to_record(
                 error,
                 session_id=session_id,
@@ -287,21 +287,21 @@ class AgentRunUsage:
             )
         )
 
-    def records(self) -> list[AgentRunRecord]:
+    def get_all_records(self) -> list[AgentRunRecord]:
         """读回全部记录，最近的在前。"""
         return self._read_records(session_id=None)
 
-    def records_of_session(self, session_id: str) -> list[AgentRunRecord]:
+    def get_session_records(self, session_id: str) -> list[AgentRunRecord]:
         """只读某个会话的记录，最近的在前。"""
         return self._read_records(session_id=session_id)
 
-    def summary(self) -> AgentRunSummary:
+    def get_overall_summary(self) -> AgentRunSummary:
         """全部记录的汇总。"""
-        return _records_to_summary(self.records())
+        return _records_to_summary(self.get_all_records())
 
-    def summary_of_session(self, session_id: str) -> AgentRunSummary:
+    def get_session_summary(self, session_id: str) -> AgentRunSummary:
         """某个会话的汇总。"""
-        return _records_to_summary(self.records_of_session(session_id))
+        return _records_to_summary(self.get_session_records(session_id))
 
     def _read_records(self, *, session_id: str | None) -> list[AgentRunRecord]:
         """读文件并过滤。`session_id=None` 表示全部——只在内部用，公开入口是两个有名字的方法。

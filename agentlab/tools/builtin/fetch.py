@@ -125,8 +125,8 @@ class Fetch(Tool):
         # fetch 本身不写工作区；落盘只是让被砍掉的正文还能读回来（见 tools/base.py）。
         self._output_sink = output_sink
 
-    async def run(self, args: Mapping[str, object]) -> ToolResult:
-        url = _get_url_arg(args)
+    async def run(self, tool_arguments: Mapping[str, object]) -> ToolResult:
+        url = _get_url_argument(tool_arguments)
         # 入口先拦一遍；重定向的每一跳由 event_hooks 里的钩子再拦（见 _reject_internal_hop）。
         _reject_internal_hostname(_extract_url_hostname(url))
         try:
@@ -136,9 +136,9 @@ class Fetch(Tool):
                 timeout=httpx.Timeout(DEFAULT_TIMEOUT_S, connect=10.0),
                 headers={"User-Agent": _USER_AGENT},
                 event_hooks={"request": [_reject_internal_hop]},
-            ) as client:
-                async with client.stream("GET", url) as response:
-                    body, cut = await _read_limited(response)
+            ) as http_client:
+                async with http_client.stream("GET", url) as response:
+                    body, cut = await _read_limited_body(response)
                     status = response.status_code
                     content_type = response.headers.get("content-type", "")
                     charset = response.charset_encoding or "utf-8"
@@ -148,21 +148,23 @@ class Fetch(Tool):
                 f"请求超时（{DEFAULT_TIMEOUT_S:g} 秒）：{url}\n"
                 "站点太慢或地址不通。换一个源，或用 shell 的 curl 单独排查。"
             )
-        except httpx.InvalidURL as exc:
-            return ToolResult.fail(f"URL 不合法：{url}（{exc}）")
-        except httpx.RequestError as exc:
+        except httpx.InvalidURL as caught_error:
+            return ToolResult.fail(f"URL 不合法：{url}（{caught_error}）")
+        except httpx.RequestError as caught_error:
             # from exc 不在这里：模型不需要 traceback，具体原因写进消息就够排查。
-            return ToolResult.fail(f"请求失败：{url}（{type(exc).__name__}: {exc}）")
+            return ToolResult.fail(
+                f"请求失败：{url}（{type(caught_error).__name__}: {caught_error}）"
+            )
 
         head = _format_header(status, content_type, len(body), cut, final_url, url)
 
-        if not _looks_textual(content_type):
+        if not _is_text_content_type(content_type):
             return ToolResult.fail(
                 f"{head}\n这是二进制内容，fetch 只回文本正文。"
                 "要把文件存下来，请用 shell（例如 curl -o 文件名 URL）。"
             )
 
-        text = _decode(body, charset)
+        text = _decode_body(body, charset)
         if not text.strip():
             return ToolResult(
                 content=f"{head}\n（响应正文为空）",
@@ -170,14 +172,14 @@ class Fetch(Tool):
             )
 
         # 网页的结论通常在开头（标题、摘要），头多留一点比尾巴值钱。
-        fitted, truncated = truncate_output(
+        truncated_text, truncated = truncate_output(
             text,
             FETCH_MAX_OUTPUT_CHARS,
             head_ratio=0.6,
             output_sink=self._output_sink,
             label=self.name,
         )
-        content = f"{head}\n----\n{fitted}"
+        content = f"{head}\n----\n{truncated_text}"
         if truncated:
             content += (
                 f"\n\n[正文已截断：只保留头尾共 {FETCH_MAX_OUTPUT_CHARS} 字符。"
@@ -186,7 +188,7 @@ class Fetch(Tool):
         return ToolResult(content=content, is_error=status >= 400, truncated=truncated)
 
 
-async def _read_limited(response: httpx.Response) -> tuple[bytes, bool]:
+async def _read_limited_body(response: httpx.Response) -> tuple[bytes, bool]:
     """读到 MAX_BODY_BYTES 就停，返回 (字节, 是否被砍)。
 
     `aiter_bytes()` 给的是**解压后**的字节，所以这里限制的是"真的要放进 prompt 的量"，
@@ -219,13 +221,13 @@ def _format_header(
     """
     kind = content_type.split(";", 1)[0].strip() or "未知类型"
     size_text = f"超过 {MAX_BODY_BYTES} 字节，已截断" if cut else f"{size} 字节"
-    line = f"status={status} · {kind} · {size_text}"
+    status_line = f"status={status} · {kind} · {size_text}"
     if final_url != requested_url:
-        return f"{line}\nurl：{final_url}"
-    return line
+        return f"{status_line}\nurl：{final_url}"
+    return status_line
 
 
-def _looks_textual(content_type: str) -> bool:
+def _is_text_content_type(content_type: str) -> bool:
     """按 content-type 判断能不能当文本读。
 
     缺 content-type 时按文本处理：`errors="replace"` 兜底，最坏是几个乱码字符，
@@ -241,7 +243,7 @@ def _looks_textual(content_type: str) -> bool:
     return kind in _TEXTUAL_TYPES
 
 
-def _decode(body: bytes, charset: str) -> str:
+def _decode_body(body: bytes, charset: str) -> str:
     """按声明的字符集解码，认不出来就退回 UTF-8。
 
     `errors="replace"` 而不是抛异常：服务端声明 gbk 却混进一段 UTF-8 的情况很常见，
@@ -253,17 +255,17 @@ def _decode(body: bytes, charset: str) -> str:
         return body.decode("utf-8", errors="replace")
 
 
-def _get_url_arg(args: Mapping[str, object]) -> str:
+def _get_url_argument(tool_arguments: Mapping[str, object]) -> str:
     """取 url，并挡掉协议越界——这是本文件的第一道安全边界。
 
     `file://` 必须在这里拒：它能让模型读到工作区外的任意文件，等于绕开 `Workspace`
     的全部检查，且这个工具**不经过审批**。第二道边界是内网拦截：`run()` 接着调
     `_reject_internal_hostname`，重定向的每一跳由钩子 `_reject_internal_hop` 兜住。
     """
-    raw = args.get("url")
-    if not isinstance(raw, str) or not raw.strip():
+    url_value = tool_arguments.get("url")
+    if not isinstance(url_value, str) or not url_value.strip():
         raise ToolError("url 必须是非空字符串")
-    url = raw.strip()
+    url = url_value.strip()
     scheme = url.split("://", 1)[0].lower() if "://" in url else ""
     if scheme not in {"http", "https"}:
         raise ToolError(
@@ -281,8 +283,8 @@ def _extract_url_hostname(url: str) -> str:
     """
     try:
         hostname = urllib.parse.urlsplit(url).hostname
-    except ValueError as exc:
-        raise ToolError(f"URL 不合法：{url}（{exc}）") from None
+    except ValueError as caught_error:
+        raise ToolError(f"URL 不合法：{url}（{caught_error}）") from None
     if not hostname:
         raise ToolError(f"URL 缺少主机名：{url}")
     return hostname

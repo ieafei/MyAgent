@@ -2,7 +2,7 @@
 
 > 不用任何 agent 框架，从空目录开始、逐文件手写的生产级 agent。
 
-**开发中，已完成 M12 会话管理。** `agentlab` 支持交互和单次任务，能流式回答、调用内置及 MCP 工具、保存并恢复会话。2026-12-17 完成架构评审 v2 全量重评（36 个源文件逐行通读 + 3 组离线复现）：A 阶段数据保护已验收，下一批 B1 执行边界，见[架构评审与优化方案 v2](docs/architecture-review.md)。
+**开发中，已完成 M12 会话管理。** `agentlab` 支持交互和单次任务，能流式回答、调用内置及 MCP 工具、保存并恢复会话。[架构评审 v2](docs/architecture-review.md) 的 A、B1–B4 阶段已完成，最新目录和验收记录见[当前进展](docs/progress.md)。
 
 > 在可信工作区使用。Shell 命令根据策略放行、询问或拒绝，默认使用 Linux bubblewrap 沙箱。`--sandbox read-only` 只限制 Shell，文件工具仍可写入。同一会话目录内，活动和归档会话的 ID 全局唯一。
 
@@ -14,8 +14,8 @@
 
 ```
 $ agentlab "把 agentlab/ 里所有 print 换成 logging，然后跑测试"
-  ↳ read_file   agentlab/client.py
-  ↳ edit_file   agentlab/client.py
+  ↳ read_file   agentlab/llm/openai_compat.py
+  ↳ edit_file   agentlab/llm/openai_compat.py
   ↳ shell       pytest -q
   ↳ 读失败输出 → 再改 → 通过
 
@@ -41,15 +41,16 @@ $ agentlab "把 ~/Downloads 里这个月的发票合并成一个 PDF，金额汇
 一次任务从终端入口进入，装配层创建运行所需的客户端和工具，主循环负责决定下一步。
 
 ```text
-cli/                  参数、交互、审批、流式渲染和保存本轮结果
-  └─ assembly/        构建客户端、注册工具、创建 Agent
+cli/main.py           分发管理命令、单次任务和交互会话
+  └─ assembly/        拼装提示词、构建客户端、注册工具、创建 Agent
        └─ core/agent.py
-            ├─ core/context.py   进入任务时压缩历史
+            ├─ core/context.py   每次请求前检查上下文预算
             ├─ llm/              请求模型、解析流式响应
             └─ tools/            校验参数、执行工具、按序返回结果
 
 core/types.py 与 core/events.py 分别定义消息和过程事件
-storage/ 保存会话、运行用量和大输出副本
+tools/mcp/ 负责 MCP 连接、协议交互和工具适配
+storage/ 保存会话、运行用量、跨会话记忆和大输出副本
 ```
 
 ## 进度
@@ -79,7 +80,7 @@ cp .env.example .env      # 填入 AGENTLAB_API_KEY
 
 默认 Shell 沙箱需要 Linux 上的 `bubblewrap`（`bwrap`）。缺少时会拒绝沙箱命令。
 
-激活虚拟环境后可直接运行 `agentlab`。
+激活虚拟环境后，可运行 `agentlab` 或 `python -m agentlab.cli.main`。两种启动方式接受相同的参数。
 
 ```bash
 agentlab                                    # 交互模式：历史落盘，下次 --resume 接上

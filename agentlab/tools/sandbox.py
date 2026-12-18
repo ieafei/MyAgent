@@ -90,10 +90,10 @@ def build_sandbox_argv(
     # deny 掩码必须排在 workspace bind 之后：bwrap 后挂的优先，若 workspace 是
     # deny 路径的祖先（比如在 home 目录启动），先绑 workspace 会把真实秘密一起
     # 带回来，deny 掩码盖在它上面才生效。
-    home_dir = Path.home()
+    home_directory = Path.home()
     bind_data_fds: list[int] = []
     for relative_deny_path in DEFAULT_DENY_READ_PATHS:
-        deny_path = home_dir / relative_deny_path
+        deny_path = home_directory / relative_deny_path
         if deny_path == workspace_path or workspace_path.is_relative_to(deny_path):
             # 不挡工作区自己（用户把项目放在被挡路径里属于自找，但不能整块挡死）；
             # 路径不存在也没得挡（~/.aws 很多人没有），跳过。

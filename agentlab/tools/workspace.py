@@ -52,11 +52,11 @@ class Workspace:
         if not self.root.is_dir():
             raise ValueError(f"工作区根目录不存在或不是目录：{self.root}")
 
-    def display(self, path: Path) -> str:
+    def get_display_path(self, path: Path) -> str:
         """给模型看的路径：工作区内一律转成相对路径。
 
         绝对路径更长，也会暴露本机目录结构；模型只用相对路径就够了。
-        工作区外的路径原样返回——正常流程到不了这里（resolve() 已拦越界），
+        工作区外的路径原样返回——正常流程到不了这里（resolve_path() 已拦越界），
         而越界报错里确实会出现工作区根，那是排查越界必需的信息。
         """
         try:
@@ -64,7 +64,7 @@ class Workspace:
         except ValueError:  # 理论上到不了：resolve() 已经拦过越界
             return str(path)
 
-    def resolve(self, raw: str) -> Path:
+    def resolve_path(self, input_path: str) -> Path:
         """相对路径按工作区解析；解析后必须仍在工作区内，否则 ToolError。
 
         `resolve()` 会跟穿符号链接，所以"根目录里放一个指向 /etc/passwd 的软链接"
@@ -73,20 +73,20 @@ class Workspace:
         这是**功能边界**，不是权限边界：它只回答"这个路径指向的文件在不在工作区里"，
         不回答"该不该让模型碰"。后者见文件开头的说明。
         """
-        if not raw.strip():
+        if not input_path.strip():
             raise ToolError('path 不能为空；指工作区根目录请用 "."')
-        candidate = Path(raw).expanduser()
-        full = (candidate if candidate.is_absolute() else self.root / candidate).resolve()
+        candidate = Path(input_path).expanduser()
+        resolved_path = (candidate if candidate.is_absolute() else self.root / candidate).resolve()
         try:
-            full.relative_to(self.root)
+            resolved_path.relative_to(self.root)
         except ValueError:
             raise ToolError(
-                f"路径越界：{raw!r} 解析后是 {full}，不在工作区 {self.root} 内。"
-                "请改用相对工作区的路径，例如 agentlab/types.py。"
+                f"路径越界：{input_path!r} 解析后是 {resolved_path}，不在工作区 {self.root} 内。"
+                "请改用相对工作区的路径，例如 agentlab/core/types.py。"
             ) from None
-        return full
+        return resolved_path
 
-    def files(self, base: Path, pattern: str | None) -> list[Path]:
+    def list_matching_files(self, base: Path, pattern: str | None) -> list[Path]:
         """base 之下符合 pattern 的文件：已跳过忽略目录、已排序、有上限。
 
         排序是为了输出稳定：`rglob` 的顺序依赖文件系统，同样的搜索两次跑出不同顺序，
@@ -94,13 +94,13 @@ class Workspace:
         """
         if base.is_file():
             return [base]
-        found = [
+        matching_files = [
             path
             for path in base.rglob(pattern or "*")
             if path.is_file()
             and not any(part in IGNORE_DIRS for part in path.relative_to(self.root).parts)
         ]
-        return sorted(found)[:MAX_SCAN_FILES]
+        return sorted(matching_files)[:MAX_SCAN_FILES]
 
 
 __all__ = ["IGNORE_DIRS", "MAX_SCAN_FILES", "Workspace"]
