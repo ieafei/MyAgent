@@ -1,17 +1,169 @@
-# MyAgent · 当前进展
+# MyAgent · 项目与学习进度
 
-> 最后更新于 2026-12-18
-> 文档目的：记录"现在到哪一步了"，方便随时中断、随时接上。
->
-> **2026-12-18 命名调整**　旧示例中的 Python 接口请对照 §5.7，命名规则见 [协作约定第 10 节](working-agreement.md)。
->
-> **2026-12-18 目录调整**　历史记录沿用当时的名称。旧版 `tools/mcp_client.py`、`tools/mcp_manager.py` 已拆入 `tools/mcp/`，连接管理和工具适配集中在 `manager.py`。装配接口 `_Options`、`_ask` 现为 `AgentOptions`、`run_agent`。
->
-> **2026-12-02 重命名说明**：本日志写作时还是扁平目录，之后做了一轮目录/命名重构，下文旧名按此映射：
-> `types.py` / `events.py` / `encodable.py` / `loop.py` / `context.py` → `core/`（`encodable.py` 已并入 `core/textutil.py`）；
-> `session.py` → `storage/session.py`、`ledger.py` → `storage/run_usage.py`、`spill.py` → `storage/output_archive.py`；
-> `cli.py` → `cli/` 子包；`RunRecord` / `RunSummary` / `RunLedger` → `AgentRunRecord` / `AgentRunSummary` / `AgentRunUsage`。
-> 术语层面：`spill`（溢出副本）→ `output_archive`（输出存档）；`ledger`（账本）→ `usage`（运行用量）。
+> 更新于 2026-12-20 · 路线和设计见[三阶段总纲](goal-and-design.md)，开发方式见[协作约定](working-agreement.md)。
+
+**下次从 3.1.4「语义压缩与任务交接摘要」继续。** 先读 `reference/hermes-agent/agent/context_compressor.py` 的 `ContextCompressor.compress()`，再沿用四份日志的例子，比较固定截断和语义摘要能否保留用户约束、错误位置和任务进度。
+
+**当前对标项目为 [Hermes Agent](https://github.com/NousResearch/hermes-agent)**。本地参考版本为 `91dbbc20`，获取和运行方式见 [README](../README.md#能力对标)。早期开发笔记和验收记录中的 Codex 对照仅说明当时的设计来源。
+
+| 阶段 | 进度 | 记录 |
+|---|---|---|
+| 基础能力 M1–M12 | 已完成 | [里程碑](#4-里程碑) |
+| Stage 1 · 数据保护（A） | 已完成 | [会话、同批编辑、输出存档](#stage-1-验收) |
+| Stage 2 · 核心重构（B1–B4） | 已完成 | [四批验收与目录、命名调整](#stage-2-验收) |
+| Stage 3 · Agent 特性学习 | 进行中 | [3.1 上下文工程](#stage-3-学习记录)已讲完前三课，3.2 RAG 至 3.7 自我改进与技能复用尚未开始 |
+
+快速查阅 · [运行现状](#1-状态快照) · [目录](#2-目录现状) · [早期实现记录](#3-早期实现记录) · [变更记录](#6-变更记录) · [已知问题](#7-已知问题) · [运行说明](../README.md#快速开始)
+
+## Stage 3 学习记录
+
+这里的 3.1.x 是课程编号。下文第 3 节的 3.x 是历史开发笔记编号。完整课程表见[上下文工程课程](goal-and-design.md#31-上下文工程课程)。
+
+| 课程 | 进度 | 实验结论或学习重点 |
+|---|---|---|
+| 3.1.1 上下文的组成与动态变化 | 已讲完 | 工具执行成功后，还要检查证据是否进入下一次请求。 |
+| 3.1.2 上下文预算与 Token 管理 | 已讲完 | 保护最近消息仍可能丢失关键证据和原始指令。 |
+| [3.1.3 上下文选择与按需加载](#313-上下文选择与按需加载) | 已讲完 | 信息位置已知时直接读取，未知时先定位。区分程序读入文件与模型看到正文。 |
+| 3.1.4 语义压缩与任务交接摘要 | 下一课 | 保留继续任务需要的约束、进度和证据。 |
+| 3.1.5 上下文与长期记忆 | 待学习 | 分清任务、会话与跨会话信息。 |
+| 3.1.6 上下文策略评估 | 待学习 | 用同一组任务比较不同策略。 |
+
+### 3.1.1 模型在下一步能看到什么
+
+本课使用当时的架构评审第 5 节作为检索样本。题目针对评审中的三个原始方向，当前课程以[第三阶段总纲](goal-and-design.md#stage-3-agent-特性学习)为准。旧样本保存在 Git 提交 `9aa24aa` 中，可以在仓库根目录运行下面的命令核对原文。
+
+```bash
+git show 9aa24aa:docs/architecture-review.md | sed -n '140,161p'
+```
+
+**上下文工程，就是在每次模型调用前，选择和组织它做下一步决定所需的信息。** 先从一个可核对的问题入手。
+
+> 架构评审第 5 节列出了哪三个学习方向？
+
+这道题问的是评审当时的三个方向。答案在文档末尾，第 144、150、156 行。假如 `read_file` 成功读完了文件，模型一定能看到这三行吗？
+
+#### 一次任务，两次请求
+
+在空历史下，模拟第一步选择工具，第二步根据结果回答。下面是离线实验中捕获的请求，省略了正文和生成参数。
+
+```text
+请求 1   messages = [system, user]                    tools = 8 个工具定义
+请求 2   messages = [system, user, assistant, tool]   tools = 8 个工具定义
+```
+
+从第二次请求往回看，三个容易混淆的字段各有用途。
+
+| 字段 | 在本题里告诉模型什么 | 由谁提供 |
+|---|---|---|
+| `tools` | 可以调用 `grep`，需要传哪些参数 | [工具注册表](../agentlab/tools/registry.py)提供名称、说明和参数定义 |
+| `assistant.tool_calls` | 上一步选择了哪个工具、查了什么 | [主循环](../agentlab/core/agent.py)保留模型发出的调用 |
+| `role=tool` 的 `content` | 实际找到了哪些标题和行号 | [文件工具](../agentlab/tools/builtin/fs.py)执行后回填，通过 `tool_call_id` 与调用配对 |
+
+两次请求中的 `system` 都来自[提示词装配](../agentlab/assembly/prompt.py)。通用规则、项目指令和技能目录在进入对话时加载，跨会话记忆在每次用户提交任务时重读。同一任务内的多次模型调用复用这份提示词。续聊时，历史消息也会进入候选上下文。
+
+#### 读到了，为什么还会看不到
+
+[Agent.run()](../agentlab/core/agent.py#L122) 在每次请求前都会执行下面这段逻辑，省略日志。
+
+```python
+compaction = compact_messages(messages, max_tokens=self.max_context_tokens)
+if compaction.has_changes:
+    messages = compaction.messages
+```
+
+工具执行完，结果先进入 `messages`。下一步发请求前，[compact_messages()](../agentlab/core/context.py#L82) 会估算消息长度。一旦超出预算，长工具结果就只保留开头 300 个字符和原长度说明，刚返回的结果也会被处理。仍然超预算时，才从最早的消息开始按组删除，保护 system 和最近的消息。
+
+因此，**保留了一条工具消息，不代表保留了回答问题所需的那几行。**
+
+#### 对照实验
+
+在 `9aa24aa` 上用空历史、默认提示词和 8 个内置工具运行 `run_agent()`。用 `httpx.MockTransport` 模拟模型的流式响应，固定第一步调用的工具，截取第二次请求的 JSON。文件读取、搜索、压缩和请求序列化均走项目代码。
+
+| 消息预算（估算 token） | 第一步怎么查 | 第二次请求中工具正文的字符数 | 保留的目标标题 |
+|---:|---|---:|---:|
+| 24,000（默认） | `read_file` 读全文 | 6,543 | 3/3 |
+| 1,000 | `read_file` 读全文 | 317 | 0/3 |
+| 1,000 | `grep` 搜索 `^### 5\.` | 169 | 3/3 |
+| 1,000 | `read_file(offset=140, limit=22)` | 950 | 3/3 |
+
+以下按原样本的行号列出 `grep` 命中的标题。
+
+```text
+匹配 3 处：
+旧评审第 144 行  ### 5.1 Context engineering
+旧评审第 150 行  ### 5.2 Memory
+旧评审第 156 行  ### 5.3 Multi agent
+```
+
+这里有两个边界。第一，[请求适配器](../agentlab/llm/openai_compat.py#L461)把 `tools` 与 `messages` 分开发送，当前预算只粗估后者。第二，实验测的是证据有没有进入请求，无法据此判断真实模型会主动选哪个工具或能否答对。
+
+#### 换一道题
+
+把问题改成“评审第 5 节里，多智能体协作有哪些可深入研究的问题？”。三个标题只能告诉我们去哪里找。保持 1,000 token 的消息预算，先用 `grep` 定位，再用 `read_file(offset=156, limit=5)` 读取对应段落。第三次请求里，两次工具结果都在。
+
+```text
+请求 3   messages = [system, user, assistant, tool, assistant, tool]
+第一个 tool   169 字符，指出 5.3 从第 156 行开始
+第二个 tool   336 字符，给出第 156–160 行，包含任务委派、上下文隔离和结果回传
+```
+
+问标题时，搜索结果已经足够。问具体设计时，同一份搜索结果就成了下一次读取的线索。判断上下文是否够用，可以先问一句“凭眼前这些信息，能完整回答用户的问题吗？”
+
+### 3.1.2 上下文预算与 Token 管理
+
+沿用 [Agent.run()](../agentlab/core/agent.py#L122) 每步请求前的处理顺序，离线构造消息并逐次调用 [compact_messages()](../agentlab/core/context.py#L82)。只检查消息内容，不调用模型。
+
+> 只分析，不修改文件。找出四份日志中的第一处错误。
+
+系统消息为 `你是项目助手。`。依次模拟读取 `1.log` 到 `4.log`，每份 1,000 字符，第一份第 200 行为 `错误 E7`，其余行为“正常记录”加换行。每次追加一条 assistant 调用和一条 tool 结果，再用上一步压缩后的消息继续。
+
+| 消息预算 | 读完四份日志后的估算 token | 用户原始指令 | 错误 E7 |
+|---:|---:|---|---|
+| 24,000 | 2,117 | 保留 | 保留 |
+| 1,000 | 749 | 保留 | 丢失 |
+| 740 | 732 | 丢失 | 丢失 |
+| 500 | 732 | 丢失 | 丢失 |
+
+预算为 1,000 时，读完第二份日志，估算值从 1,071 降到 387。第一份日志末尾的 E7 在这一步消失。预算为 740 时，四次调用及结果恰好占满最近 8 条消息，最早的用户指令被删除。预算降到 500 时，受保护的消息仍占约 732 token。
+
+**实验结论**　按时间和长度裁剪可以减少输入，但不能保证保留任务目标、约束和关键证据。估算也不包含工具定义。以上是现有策略的行为记录，本课没有改动运行代码。
+
+### 3.1.3 上下文选择与按需加载
+
+3.1.2 研究消息超预算后怎么裁剪。这一课把决策提前到调用工具之前，先判断下一步需要哪些证据，以及怎样取得它们。
+
+#### 实验一 · 用同一个问题比较四种读取方式
+
+> docs/goal-and-design.md 的跨会话记忆一节中，什么时候刷新记忆，每次写入的上限是多少？
+
+在临时工作区复制当时的[总纲](goal-and-design.md#416-跨会话记忆)（177 行），以空历史和 8 个内置工具运行 `run_agent()`。使用 `httpx.MockTransport` 固定模型的工具选择，文件读取、预算处理和请求构建都走项目代码。检查最后一次请求是否同时包含“每次任务开始时把最新记忆”和“8,000 字符”。
+
+| 读取策略 | 默认预算下每次请求的估算 token | 累计估算 | 单次预算改为 1,000 后的结果 |
+|---|---|---:|---|
+| 把全文附在用户问题后 | 4,264 | 4,264 | 两条证据都在，单次仍达 4,264，超过预算 |
+| `read_file` 读取全文 | 422 → 4,317 | 4,739 | 7,727 字符的工具正文只剩 317 字符，两条证据都丢失 |
+| `grep` 定位，再读 5 行 | 422 → 490 → 712 | 1,624 | 两条证据都在，每次请求均在预算内 |
+| 已知位置，直接读 5 行 | 422 → 644 | 1,066 | 两条证据都在，每次请求均在预算内 |
+
+默认预算为每次请求 24,000。表中只统计 [compact_messages()](../agentlab/core/context.py#L82) 返回的消息估算量，不含工具声明、模型输出和缓存计费。累计值用来比较各次请求重复携带的消息量。模拟响应只能验证信息是否可见，无法判断模型会不会主动选对策略。
+
+搜索 `^### .*跨会话记忆` 得到第 173 行。下一步用 `read_file(offset=173, limit=5)` 带回该节。最后一次请求里同时保留了 51 字符的搜索结果和 355 字符的局部正文。如果已知行号，直接读能省一次往返。文件修改后，旧行号可能失效，需要重新定位。
+
+#### 实验二 · 模型什么时候能看到技能正文
+
+在隔离的用户目录和工作区分别创建示例技能。用户级 `report` 正文含 `REPORT-07`，项目级 `lod` 正文含 `LOD-42` 并指向 `references/list.md`。清单中有 `MATERIAL-19`。三个标记只用于辨认内容来源。
+
+| 请求时机 | 用户级正文 | 项目级正文 | 项目参考清单 |
+|---|---|---|---|
+| 首次请求 | 可见 | 仅名称、简介和路径 | 不可见 |
+| 读取项目 `SKILL.md` 后 | 可见 | 可见 | 仅有正文给出的路径 |
+| 读取 `references/list.md` 后 | 可见 | 可见 | 可见 |
+
+[扫描技能目录](../agentlab/assembly/skills.py#L76)时，Python 已读过两份文件。决定模型能看到什么的是 [inject_body](../agentlab/assembly/skills.py#L88) 和 [`_build_skills_section()`](../agentlab/assembly/prompt.py#L60)。项目级正文按需读取。用户目录在本次工作区之外，直接调用 `read_file` 返回“路径越界”，所以装配层提前注入用户级正文。代价是本次任务只需要 `lod`，每次请求仍携带 `report` 正文。
+
+对照 Hermes 的 `tools/skills_tool.py`，`skills_list()` 提供技能名称和简介，`skill_view()` 读取选中技能的正文并列出关联文件。普通资料可以按行取证。选中技能后应读完整指引，再按任务选择引用资料，避免遗漏适用条件。
+
+**判断方法**　把做第一步决定必需的信息放进初始请求。对其余内容，先提供足以判断用途的简介和可访问的位置。只有模型确实能按这个位置取回正文，按需加载才可行。
 
 ---
 
@@ -19,14 +171,13 @@
 
 | 项 | 值 |
 |---|---|
-| 当前阶段 | M1–M11 和 M12 会话管理已完成。§8.5 已补 Shell 敏感路径遮挡、fetch 目标和重定向检查。[架构评审 v2](architecture-review.md)（2026-12-17 全量重评）已定稿，A 阶段数据保护与 B1–B4 重构全部完成，进入[特性学习阶段](architecture-review.md)（context engineering、memory、multi agent） |
 | 入口 | `agentlab` 或 `python -m agentlab.cli.main`，支持交互和单次任务。用 `-l`、`--resume [ID]`、`--fork [ID]`、`--archive`、`--unarchive`、`--delete` 管理会话 |
 | 工具 | 8 个内置工具（5 个文件工具、shell、fetch、save_memory），另可加载 stdio / HTTP MCP 工具。Shell 使用命令策略、按需确认与 bwrap。当前 `--sandbox read-only` 仅约束 Shell |
 | 提示词 | 进入对话前加载通用指令、AGENTS.md 和技能。每轮任务重新读记忆、拼提示词，并重建客户端、工具注册表和 Agent。管理命令跳过提示词装配 |
-| 存储 | 用户目录保存会话、运行用量和跨会话记忆。工作区保存大输出副本。详见[设计 §4.15](goal-and-design.md) |
-| 代码规模 | 2026-12-18 合并 CLI 入口后共 45 个 Python 文件，保留 6 个一级子包 |
-| 验证 | 现行 `ruff check` 和严格 mypy 均通过。评审采用临时工作区与模拟响应，未调用付费模型。功能交付仍按[协作约定](working-agreement.md)现场验证 |
-| 运行环境 | 项目要求 Python 3.11+。本轮使用 Python 3.14.4，Linux 默认 Shell 沙箱依赖 bubblewrap |
+| 存储 | 用户目录保存会话、运行用量和跨会话记忆。工作区保存大输出副本。详见[设计 §4.15](goal-and-design.md#415-用户级与项目级存储) |
+| 代码规模 | `agentlab/` 下共 44 个 Python 文件，保留 6 个一级子包 |
+| 验证 | 重构验收时 `ruff check` 和严格 mypy 均通过。评审采用临时工作区与模拟响应，未调用付费模型。功能交付仍按[协作约定](working-agreement.md)现场验证 |
+| 运行环境 | 项目要求 Python 3.11+。重构验收使用 Python 3.14.4，Linux 默认 Shell 沙箱依赖 bubblewrap |
 
 **当前使用提醒**　同一会话目录内 ID 全局唯一。归档的 ID 须先用 `--unarchive ID` 恢复。旧版本的同名冲突保留双方文件，可用 `--fork ID` 复制活动历史。只在可信项目中启用项目级 MCP。
 
@@ -82,11 +233,10 @@ MyAgent/
 │       ├── repl.py         ← ✅ REPL 交互循环 + 一轮 run
 │       └── render.py       ← ✅ 渲染：打字机 / 账 / 会话与策略列表 + 审批交互
 ├── reference/
-│   └── codex/              ← 本地独立参考仓库，MyAgent 的 Git 忽略此目录
+│   └── hermes-agent/       ← 本地独立参考仓库，MyAgent 的 Git 忽略此目录
 ├── docs/
-│   ├── goal-and-design.md  ← 目标与实现方式
+│   ├── goal-and-design.md  ← 三阶段路线与设计
 │   ├── working-agreement.md← 协作约定（怎么写、怎么讲）
-│   ├── architecture-review.md ← 架构评审、实测证据、改进顺序
 │   └── progress.md         ← 本文档
 ├── README.md
 ├── .env.example            ← 配置模板（`.env` 是本地真实配置，不入库）
@@ -96,7 +246,23 @@ MyAgent/
 
 ---
 
-## 3. 已完成
+## 3. 早期实现记录
+
+<details>
+<summary>展开 M1–M10 的逐文件记录、历史取舍和实测输出（保留当时的接口名称）</summary>
+
+> **2026-12-18 命名调整**　旧示例中的 Python 接口请对照 §5.7，命名规则见 [协作约定第 10 节](working-agreement.md)。
+>
+> **2026-12-18 目录调整**　历史记录沿用当时的名称。旧版 `tools/mcp_client.py`、`tools/mcp_manager.py` 已拆入 `tools/mcp/`，连接管理和工具适配集中在 `manager.py`。装配接口 `_Options`、`_ask` 现为 `AgentOptions`、`run_agent`。
+>
+> **2026-12-02 重命名说明**：本日志写作时还是扁平目录，之后做了一轮目录/命名重构，下文旧名按此映射：
+> `types.py` / `events.py` / `encodable.py` / `loop.py` / `context.py` → `core/`（`encodable.py` 已并入 `core/textutil.py`）；
+> `session.py` → `storage/session.py`、`ledger.py` → `storage/run_usage.py`、`spill.py` → `storage/output_archive.py`；
+> `cli.py` → `cli/` 子包；`RunRecord` / `RunSummary` / `RunLedger` → `AgentRunRecord` / `AgentRunSummary` / `AgentRunUsage`。
+> 术语层面：`spill`（溢出副本）→ `output_archive`（输出存档）；`ledger`（账本）→ `usage`（运行用量）。
+
+---
+
 
 ### 3.1 开发环境
 
@@ -745,7 +911,7 @@ src/ → src/app.py → big.txt → binary.bin → evil.txt → README.md   共 
 3. **规范化它做不了**。`docs/../log/a.log` 折叠前前缀是 `docs/`，前缀规则不命中；
    折叠只有 `_Workspace` 能做（它知道 `root`）。这一点逼出了"强制点必须跟着真实路径走"，
    也顺便证明了这个模块站错了层。
-4. **部署形态变了**。目标已经定为 Codex CLI 那样的客户端：一个进程、一个会话、用户就在键盘前。
+4. **部署形态变了**。采用本地单用户终端，一个进程、一个会话，用户可以随时介入。
    这时候"硬隔离"不是最要紧的，**可解释的审批**才是——模型要读 `.env` 时问一句
    "允许吗？"，比一份谁也不知道的黑名单更符合这个形态。
 
@@ -846,7 +1012,7 @@ README.md 前 3 行是：# MyAgent、空行，以及一句引用语……
 
 实现要点：**先限字节再限字符**——`aiter_bytes()` 逐块累计到 512 KB 立即停读，不等 `response.text` 把整页读进内存；再 `truncate_output` 到 12k（head_ratio 0.6，网页结论在开头）。二进制按 content-type 拒收并给出"用 shell 落盘"的下一步；4xx/5xx 回 `is_error=True` 但正文照给——服务端说明本身就是模型要的答案。
 
-已知缺口（8.5 统一迭代）：network policy 已补（2026-12-15，见 12-15 变更日志）；不防蓄意 DNS rebinding（要自建 transport 钉死 IP）。
+当时的已知缺口：network policy 已补（2026-12-15，见 12-15 变更日志）；不防蓄意 DNS rebinding（要自建 transport 钉死 IP）。
 
 ### 3.18 `agentlab/session.py` 重写（307 行）：会话落盘
 
@@ -1254,7 +1420,7 @@ M6 收官后仓库回到"按层一个文件"的扁平结构，层与层靠文件
 
 ### 3.27 M8：AGENTS.md 项目指令 + command_policy 命令审批规则（2026-12-03 / 12-04）
 
-两件事，对齐 codex 的上下文与 execpolicy 语义（goal-and-design 8.1 的第 2、3 条）：
+两件事，对齐 codex 的上下文与 execpolicy 语义（当时的设计对照）：
 
 **AGENTS.md**（`assembly/assemble.py` 的 `_load_project_instructions`）：读 `<root>/AGENTS.md`，再叠加 `<root>/AGENTS.override.md`（个人覆盖，不进 git）拼进 system prompt。system prompt 现在是三层：通用规则（写死）→ 项目指令 → 技能目录（3.29）；`--system` 只覆盖第一层，后两层照常追加——它们描述的是"这个项目怎么干活"。
 
@@ -1291,7 +1457,7 @@ shell.py 执行前先查策略：`forbidden` 直接拒（带原因）、`allow` 
 
 `--sandbox` flag 接进 CLI，`assemble._Options` 透传给 shell 工具。
 
-已知缺陷（8.5，M10–M12 后统一迭代）：断网一刀切无 opt-in 通道、未做 seccomp/landlock、`--ro-bind / /` 只挡写不挡读（沙箱内命令能读 `~/.ssh`）。
+当时的已知缺陷（当前限制见第 7 节）：断网一刀切无 opt-in 通道、未做 seccomp/landlock、`--ro-bind / /` 只挡写不挡读（沙箱内命令能读 `~/.ssh`）。
 
 ### 3.29 M10 skills：项目级技能目录 + 三级披露（2026-12-08）
 
@@ -1390,28 +1556,47 @@ shell.py 执行前先查策略：`forbidden` 直接拒（带原因）、`allow` 
 
 验证（/tmp 假 server + tmp 工作区写 mcp.toml，7 组全过）：config 解析（好条目进 / 缺 transport 与坏 args 跳过）、全链路（3 工具挂载、name 消毒、schema 补缺、echo 调用、isError 转换）、optional 起不来跳过、required 起不来中止、HTTP server 挂载 + 调用（顺带复验 202 通知响应）、装配冒烟（`_ask` 在 required 失败时中止 + finally 无任务泄漏）；ruff + mypy 全绿（顺手清掉了 agentlab 全域的既有 lint 问题）。
 
+</details>
+
 ## 4. 里程碑
 
 | 里程碑 | 内容 | 状态 |
 |---|---|---|
 | M1 | `llm/openai_compat.py` 真实 HTTP 适配器 | ✅ 真实请求已验证 |
 | M2 | `tools/` 工具系统 + 文件工具 | ✅ 完成：`base.py` / `registry.py` / `builtin/fs.py`，由 `make_file_tools()` 一次装配 |
-| M3 | `loop.py` 主循环 | ✅ 完成：`Agent.run()` 调模型 → 执行工具 → 回填 → 再调 |
-| M4 | CLI 客户端、会话、上下文、事件流 | ✅ `cli.py`（3.15）+ `events.py`（见变更记录）；审批随 `shell` 一起做（3.14） |
-| M5 | 泛化：`shell` + `fetch`（+ 多根授权工作区，已放弃） | ✅ `shell` + 审批（3.16）、`fetch`（3.17）；`--allow` 实现后整体回滚。目标是「不只写代码」，见 goal-and-design 1.1 |
+| M3 | `core/agent.py` 主循环 | ✅ 完成：`Agent.run()` 调模型 → 执行工具 → 回填 → 再调 |
+| M4 | CLI 客户端、会话、上下文、事件流 | ✅ `cli/`（3.15）+ `core/events.py`（见变更记录）；审批随 `shell` 一起做（3.14） |
+| M5 | 泛化：`shell` + `fetch`（+ 多根授权工作区，已放弃） | ✅ `shell` + 审批（3.16）、`fetch`（3.17）；`--allow` 实现后整体回滚。目标是「不只写代码」，见[三阶段总纲](goal-and-design.md) |
 | M6 | 会话落盘与 `--resume`、可观测性 | ✅ 落盘层（3.18）、CLI 接线（3.19）、运行账本（3.20 数据层 + 3.21 CLI 接线 + 3.22 命名 review）、大输出落盘（3.24）；测试不写自动化——使用者明确用 `agentlab` 手测（3.21 定调） |
 | M7 | 流式输出（逐 token 打字机） | ✅ 2026-12-02：`stream_completion` 契约 + SSE 解析 + `TextDelta` 事件 + 打字机渲染（3.26） |
 | M8 | 上下文与审批（对齐 codex） | ✅ 2026-12-03/04：AGENTS.md 项目指令 + command_policy（allow/prompt/forbidden + 自检 + `--check-policy`）（3.27） |
-| M9 | sandbox（OS 级隔离） | ✅ 2026-12-07：bwrap 三档（read-only / workspace-write / danger-full-access）（3.28）；已知缺陷记 8.5，M10–M12 后统一迭代 |
-| M10 | 可扩展：skills + MCP | ✅ 2026-12-09：skills 3.29、客户端 3.30（mcp_client.py）、编排层 + CLI 接线 3.31（mcp_manager.py：required/optional、mcp__ 前缀、`.agentlab/mcp.toml`） |
+| M9 | sandbox（OS 级隔离） | ✅ 2026-12-07：bwrap 三档（read-only / workspace-write / danger-full-access）（3.28）；当前限制见第 7 节 |
+| M10 | 可扩展：skills + MCP | ✅ 2026-12-09：技能发现与加载（3.29）、MCP 客户端与工具接入（3.30–3.31）。现位于 `assembly/skills.py` 和 `tools/mcp/` |
 | M11 | 跨会话记忆 | ✅ 2026-12-11：读注入（`assembly/prompt.py`）+ `save_memory` 写落盘（`tools/builtin/memory.py`，`b7246ee`）。原「程序化接口」（exec --json / SDK）按 12-10 定调搁置 |
-| M12 | 会话管理 | ✅ delete / archive / unarchive / fork / `-l` 标题 / `--resume <ID>` 已落地（对齐 codex）；slash commands 扩充搁置（2026-12-14 定调不做，缺哪个加哪个）；多 agent 搁置 |
+| M12 | 会话管理 | ✅ delete / archive / unarchive / fork / `-l` 标题 / `--resume <ID>` 已落地（对齐 codex）；slash commands 扩充搁置（2026-12-14 定调不做，缺哪个加哪个）。多智能体协作列入学习专题 3.5 |
 
 ---
 
-## 5. 下一步建议与进度
+### M1 验收清单（8 项全部有真实证据）
 
-2026-12-17 完成 v2 全量重评（36 个源文件逐行通读 + 3 组离线复现），取代 12-15 的 v1 方案。**取向：不做防御性编程、不做过度设计**——只立项"未预期副作用/丢数据"和"影响 agent 核心能力"两类问题，边角项记入[暂不处理清单](architecture-review.md)，不排期。下表对应[评审 v2 §3](architecture-review.md)，供逐项实施时更新。批次名称仅用于安排顺序，未新增产品里程碑。
+证据来源：2026-11-20 的 4 个集成测试（真实 DeepSeek 服务），不再只来自 `MockTransport`。
+
+- [x] 从环境变量读 `AGENTLAB_BASE_URL` / `AGENTLAB_API_KEY` / `AGENTLAB_MODEL`（缺 key 与填 key 两条路径都跑过，见 3.5）
+- [x] `Message` → OpenAI `messages` 数组（含 `role="tool"`、并行 `tool_calls`）
+- [x] `ToolDefinition` → `tools` 数组
+- [x] `usage` 解析出 `cached_input_tokens`（DeepSeek 写法已验证）
+- [x] `finish_reason` → `StopReason` 映射，未知值有兜底
+- [x] **非流式**
+- [x] 错误按 `base.py` 分类抛（401 → `AuthError`、连不上 → `NetworkError` 都实测过）
+- [x] 函数内部不打印任何东西
+
+2026-11-20 由 4 个集成用例验证，随后在当时的 HTTP 入口复验。历史输出见 §3.7。
+
+---
+
+## 5. 重构验收记录
+
+基线 `202013e` 的评审将风险分为两类，一类会丢数据或产生未预期操作，另一类会影响 Agent 的核心行为。以下保留当时的问题编号、实验条件和结果。两个版本的评审分别编号，查找时请同时看批次。
 
 | 批次 | 工作 | 状态 |
 |---|---|---|
@@ -1422,9 +1607,9 @@ shell.py 执行前先查策略：`forbidden` 直接拒（带原因）、`allow` 
 | B3 | memory 生命周期：REPL 逐轮刷新提示词与记忆 | 2026-12-17 完成，验证见 5.4 |
 | B4 | MCP 生命周期：排队项发送前检查取消；已发送超时只报"结果未知" | 2026-12-17 完成，验证见 5.5 |
 
-B1–B4 全部完成，重构收尾。下一步进入特性学习阶段（context engineering、memory、multi agent），见[评审 v2 §5](architecture-review.md)。
+### Stage 1 验收
 
-### 5.1 A 阶段实测（v1 批次，2026-12-15 至 2026-12-16）
+#### 5.1 A 阶段实测（v1 批次，2026-12-15 至 2026-12-16）
 
 **P0-1 · 会话数据保护**　[SessionStore](../agentlab/storage/session.py) 对创建、追加、归档、恢复、分叉、删除使用同一把 Linux 目录锁，模型请求期间不持锁。活动和归档会话共享 ID，保存时复查打开时的文件版本。版本只在内存中保存，无须迁移 JSONL。[CLI](../agentlab/cli/repl.py) 在请求模型前处理已知冲突。
 
@@ -1456,13 +1641,52 @@ LEFT RIGHT
 
 另行检查磁盘内容为 `LEFT RIGHT` 加换行，且会话文件已生成。
 
-**P1-7 · 输出副本清理范围**　[OutputArchive](../agentlab/storage/output_archive.py) 只在工作区真实子目录中清理超过 7 天、文件名格式及内容摘要相符的普通文件。验证过期副本已删除，复用副本刷新保留期，`notes.md`、近似命名文件、手工修改的副本、符号链接及其目标均保留。旧格式没有独立的归属记录，文件名与 8 位摘要是兼容旧副本的判据。压缩后路径提示以外内容不可读回，见评审 v2 P1-3（B4 批次）。
+**P1-7 · 输出副本清理范围**　[OutputArchive](../agentlab/storage/output_archive.py) 只在工作区真实子目录中清理超过 7 天、文件名格式及内容摘要相符的普通文件。验证过期副本已删除，复用副本刷新保留期，`notes.md`、近似命名文件、手工修改的副本、符号链接及其目标均保留。旧格式没有独立的归属记录，文件名与 8 位摘要是兼容旧副本的判据。成功存档的输出可按路径读回，消息压缩见 §5.3。
 
-12 月 16 日复核通过 `ruff check agentlab` 和严格 mypy（36 个源文件）。本地文件工具异步脚本在沙箱内超时，同一脚本在沙箱外的临时目录复测通过。下一批 B1 从主循环执行边界入手：验证"最后一步仍要求工具时调用次数为 0"。
+12 月 16 日复核通过 `ruff check agentlab` 和严格 mypy（36 个源文件）。本地文件工具异步脚本在沙箱内超时，同一脚本在沙箱外的临时目录复测通过。
 
-原有取舍继续有效。程序化接口、多 Agent、批量扩充交互命令、Shell 受控联网和 seccomp/landlock 暂缓。后台任务仍为待评估需求。
+### Stage 2 验收
 
-### 5.2 B1 执行语义实测（2026-12-17）
+§5.2–5.5 保留重构时的函数名和实测结果。后续目录和命名调整见 §5.6–5.7。
+
+<details>
+<summary>展开 2026-12-17 修复前的离线复现记录（基线 202013e）</summary>
+
+**主循环执行边界（P0-1）**
+
+假客户端返回"带一个工具调用的 assistant 消息"，只改变 `stop_reason` 与 `max_steps`：
+
+```text
+stop=tool_use max_steps=1: StepLimitError（达到最大步数 1，模型仍在调用工具）
+  工具实际执行了：True
+stop=max_tokens max_steps=3: StepLimitError（达到最大步数 3，模型仍在调用工具）
+  工具实际执行了：True
+stop=end_turn max_steps=3: StepLimitError（达到最大步数 3，模型仍在调用工具）
+  工具实际执行了：True
+```
+
+三种情况工具都实际执行了才抛错：最后一步执行（第 1 行）、截断响应执行（第 2 行）、`end_turn` 与工具调用矛盾的组合照样执行（第 3 行）。
+
+**会话读回坏行（原评审 v2 §4.2）**
+
+同一个会话文件分别混入三种坏行，读回结果：
+
+```text
+[session] ts-oops: 崩溃 ValueError: could not convert string to float: 'oops'
+[session] top-list: 崩溃 AttributeError: 'list' object has no attribute 'get'
+[session] top-string: 崩溃 AttributeError: 'str' object has no attribute 'get'
+```
+
+**其他基线现象**
+
+- P0-2：模拟首个 HTTP POST 阻塞、第二个 20ms 后超时，超时只发出 ID 0，解除阻塞后又发出已超时的 ID 1。本轮复核 `_JsonRpcEngine.request` 仍是"先同步入队、后 await"，路径未变。
+- P1-1：流返回空 choices 的用量块、空流、半句后 EOF，均被构造为 `end_turn` 的正常 Completion。
+- P1-3：预算 100、工具回填 3000 字符，下一次请求前估算不重新检查，直接发出。
+- P1-4：写记忆后检查同一 REPL 下一轮与重新进入 CLI 的提示词，`[False, True]`——记忆在同一进程内不刷新。
+
+</details>
+
+#### 5.2 B1 执行语义实测（2026-12-17）
 
 **P0-1 · 只有 tool_use 才执行工具**　[主循环](../agentlab/core/agent.py) 拿到 Completion 后先看 `stop_reason`：`incomplete` 或调用 ID 空/重复直接抛 `ResponseFormatError`（不执行、不写历史）；`end_turn` / `max_tokens` / `refusal` 带调用块时不执行，入历史前丢掉调用块只留文本；只有 `tool_use` 才执行；最后一步（`step == max_steps`）仍要工具时拒绝本批抛 `StepLimitError`。`StepLimitError` 语义改为"本批工具没有执行"。
 
@@ -1492,9 +1716,9 @@ LEFT RIGHT
 
 真实 CLI 回归（`--max-steps 6` 读 README）：2 步 · in 4664 / out 225，`read_file` 正常执行。`ruff check agentlab` + `mypy agentlab` 全绿。
 
-### 5.3 B2 context 预算实测（2026-12-17）
+#### 5.3 B2 context 预算实测（2026-12-17）
 
-**P1-3 · 闸门从"进场一次"变"每轮都在"**　[compact](../agentlab/core/context.py)（原 fit，随本批改名）的调用点从 `Agent.run` 入口移到循环内——每轮发请求前检查预算，超了先压工具结果、再成对丢消息；幂等，没超预算时只做一次估算。同时拆开两级手段的保护区：**压缩是无损的**（消息与配对还在），覆盖全部工具消息包括最近几条；**丢弃是破坏性的**，才护住 system 与最近 `keep_recent` 条。入口的检查整个删除——第一轮循环门口的检查等价且更全（能看到 system prompt 本身）。
+**P1-3 · 逐请求预算**　[compact_messages()](../agentlab/core/context.py) 在每次模型请求前运行。超预算时先截短工具结果，包括最近消息的正文。调用与结果仍保持配对，但部分证据可能丢失。仍超预算才按组删除旧消息，保护 system 与最近 `keep_recent` 条。具体影响见上文 3.1.2。
 
 假客户端两轮任务（`/tmp/verify_b2.py`）：第一轮工具回填 5000 字符、预算 1000 token，断言第二轮**发出的**消息：
 
@@ -1515,11 +1739,11 @@ LEFT RIGHT
   成对丢弃（无孤立 tool 消息）且保护 system + 最近 8 条
 ```
 
-**边界（明确接受）**：本轮回填的超大结果若在收工前被压，落盘历史里也是压缩版——依赖 output_archive 的路径提示读回全文（历史单轨，不存两份）。语义摘要（codex 的 handoff summary）不做，是评审 §5.1 学习阶段的下一课。
+**边界（明确接受）**：本轮回填的超大结果若在收工前被压，落盘历史里也是压缩版——依赖 output_archive 的路径提示读回全文（历史单轨，不存两份）。语义摘要列入课程 3.1.4。
 
 真实 CLI 回归（`--max-steps 6` 读 README）：2 步 · in 4194 / out 170，正常任务不触发压缩（无 `[ctx]` 日志）。`ruff check agentlab` + `mypy agentlab` 全绿。
 
-### 5.4 B3 memory 生命周期实测（2026-12-17）
+#### 5.4 B3 memory 生命周期实测（2026-12-17）
 
 **P1-4 · 记忆每轮 run 重读重拼**　system prompt 第四段（跨会话记忆）从 CLI 入口"进程启动拼一次"移到装配层 [build_system_prompt](../agentlab/assembly/prompt.py) 每轮 run 重读重拼——`save_memory` 写盘后，同一 REPL 的下一轮立即可见。`_Options.system` 只含进程期固定的前三段（通用规则 + AGENTS.md + skills）。对齐 codex 语义：codex 靠 memory 工具每次调用实时读盘获得"写后可见"（prompt 注入的摘要只在 initial context 构建时读一次），agentlab 记忆全量注入、无 read 工具，故以"每轮重读文件重拼 prompt"实现同一原则。代码层读优于让模型用 read_file 读：零工具调用、确定性（不依赖模型想起去读）、第一轮即生效。
 
@@ -1542,7 +1766,7 @@ $ printf '请调用 save_memory 工具，把「用户最喜欢的颜色是蓝色
 
 第二轮直接答出蓝色（v1 复现 `[False, True]` 的 False 半边，现已为 `[True, True]`）。`ruff check agentlab` + `mypy agentlab` 全绿。
 
-### 5.5 B4 MCP 生命周期实测（2026-12-17）
+#### 5.5 B4 MCP 生命周期实测（2026-12-17）
 
 **P0-2 · 排队中取消不再发出，已发送超时只报"结果未知"**　[MCP 配对引擎](../agentlab/tools/mcp/jsonrpc.py) 新增 `JsonRpcEngine.drop_abandoned`：writer 发送前调用，调用方已经放弃（`result_future` done，超时或用户取消都算）的请求清出 pending 并回报——writer 跳过不发出。接线：`McpClient.connect` 把它作为 `should_send` 回调传给 transport，`HttpTransport._write_loop` POST 前检查（通知无 id 永远发）；stdio 的 send 是同步写入、无排队窗口，收下参数不用（对称签名免分叉）。顺带解决两处残留：被跳过的请求永远等不到响应、pending 记录泄漏；`fail_all` 清空 pending 后队列残留同样全部跳过。工具超时文案从"请缩小范围或换个方式再试"改为"结果未知，请先确认现状，再决定是否重试"——不诱导模型对同一件事再执行一遍。
 
@@ -1568,15 +1792,15 @@ server 收到的 tools/call id 序列：[2]          ← 只有第一个，已�
 
 `ruff check agentlab` + `mypy agentlab` 全绿。
 
-### 5.6 目录重构验收（2026-12-18）
+#### 5.6 目录重构验收（2026-12-18）
 
-- 独立参考仓库位于工作区内的 `reference/codex/`，保留独立 Git 历史。MyAgent 的 Git 忽略该仓库。
+- 验收时确认工作区内的参考仓库保留独立 Git 历史，MyAgent 的 Git 忽略该仓库。
 - 禁用第三方包后仍可导入 `Message`、`AgentResult` 和 `LLMClient`。正常环境下，顶层、core 和 llm 包原有的 48 个导出均能访问。
 - 在临时 HOME 和工作区运行真实 CLI，模型由本机 SSE 服务模拟。首轮调用 `save_memory` 和 MCP echo，第二轮读到新记忆。单次任务、恢复、归档、解档、删除和参数冲突验证通过。
 - MCP 通过 stdio、HTTP JSON、SSE、required/optional、超时取消和连接回收验证。排队取消时服务端只收到第一个调用，关闭后无待发请求和后台写任务。
 - Ruff 和严格 mypy 通过。离线构建 wheel，核对其中的 46 个 Python 文件与工作区逐字节一致，并从 wheel 导入 CLI、运行 `--list-sessions`。
 
-### 5.7 函数与变量命名（2026-12-18）
+#### 5.7 函数与变量命名（2026-12-18）
 
 - 主循环仍从 `Agent.run()` 进入。用关键字构造时写 `Agent(llm_client=..., tool_registry=...)`。工具使用 `Tool.run(tool_arguments=...)`。
 - 消息构造用 `Message.create_user_message(...)` 等方法。读取文本、工具调用和工具结果分别用 `get_text()`、`get_tool_calls()`、`get_tool_results()`。
@@ -1584,28 +1808,12 @@ server 收到的 tools/call id 序列：[2]          ← 只有第一个，已�
 - CLI 参数、MCP 配置键、工具参数和会话文件格式沿用原约定。历史日志保留当时的写法。
 - 扫描 45 个 Python 文件，未发现单字母变量或参数。Ruff、mypy、主循环停止条件、上下文压缩、文件工具、MCP 和本地模拟模型的 CLI 两轮对话通过。另核对了 5 种失败和 2 种中断的记账行为。
 
-### M1 验收清单（8 项全部有真实证据）
-
-证据来源：2026-11-20 的 4 个集成测试（真实 DeepSeek 服务），不再只来自 `MockTransport`。
-
-- [x] 从环境变量读 `AGENTLAB_BASE_URL` / `AGENTLAB_API_KEY` / `AGENTLAB_MODEL`（缺 key 与填 key 两条路径都跑过，见 3.5）
-- [x] `Message` → OpenAI `messages` 数组（含 `role="tool"`、并行 `tool_calls`）
-- [x] `ToolDefinition` → `tools` 数组
-- [x] `usage` 解析出 `cached_input_tokens`（DeepSeek 写法已验证）
-- [x] `finish_reason` → `StopReason` 映射，未知值有兜底
-- [x] **非流式**
-- [x] 错误按 `base.py` 分类抛（401 → `AuthError`、连不上 → `NetworkError` 都实测过）
-- [x] 函数内部不打印任何东西
-
-**2026-11-20 已收尾**：先由 4 个集成用例打真网络验证（已按决定删除），再由 `main.py` 的 `/chat` 端点复验——`stop_reason=end_turn`、`usage` 齐备、`latency_ms=1215`（见 3.7）。`arguments` 透传与 `role="tool"` 回填两条，等 `registry.py` 接上后在服务里再走一遍。
-
-M2 进展：`tools/base.py` ✅（3.6）→ `registry.py` ✅（3.11）→ `builtin/fs.py` ✅（3.12），下一个是改 `main.py` 把工具接进服务。仍然一次一个文件。
-
-> 文档同步：本文此前把 M1 标为"待真实请求验证"，与集成测试已全绿的事实不符；本次一并修正。
-
----
-
 ## 6. 变更记录
+
+2026-12-18 将三阶段路线合并到[总纲](goal-and-design.md)，本页集中维护进度、学习实验与验收记录。原架构评审的复现记录见第 5 节，第一课的原始样本见 3.1.1。
+
+<details>
+<summary>展开开发时间线（含历史版本的决定和命名）</summary>
 
 | 日期 | 变更 |
 |---|---|
@@ -1685,15 +1893,16 @@ M2 进展：`tools/base.py` ✅（3.6）→ `registry.py` ✅（3.11）→ `buil
 | 2026-12-14 | **fork：复制会话开新枝（本提交）**：对齐 codex `codex fork <SESSION_ID>`（新 id、历史完整复制、之后两边各自追加互不影响；源只认**活动**会话，归档的先 `--unarchive`）。存储层 `SessionStore.fork_session(source, new)` 用 `shutil.copyfile` 字节级复制——不解析不裁剪，坏行/未知 type/原始 ts 原样保留，逐字节相同；`copyfile` 不带 mtime，fork 出的会话在 `-l` 自然排最前。CLI `--fork [ID]` 与 `--resume` 同构（不带值 fork 最近，对应 codex `--last`；agentlab 无 picker，"选一个"由 `-l` + 带 ID 承担），fork 后直接进新会话继续；`--fork` 与 `--resume/--session`、`-l`、`--stats`、会话管理三兄弟互斥。与 codex 的刻意差异记在 docstring：codex 支持按 turn 裁剪 fork（`last_turn_id`/`before_turn_id`），agentlab 文件模型没有 turn 边界，不做。验证：/tmp/test_fork.sh 6 组全过（fork 指定 / 新文件逐字节相同 / -l 排最前且标题随源 / 不带值 fork 最近 / 不存在 id、归档 id、互斥三错误路径 / 追加后两边独立：fork 会话 17 条、源 5 条不变）；ruff + mypy 全绿 |
 | 2026-12-15 | **fetch network policy：只放行公网地址（8.5 之二，本提交）**：fetch 是不审批工具，模型能把任意 URL 打向 localhost / 内网 / 云 metadata（SSRF 风险）。`fetch.py` 加第二道边界（`_reject_internal_hostname` + 重定向钩子 `_reject_internal_hop`）：字面 IP 直接判网段，域名先解析、任何一条记录在内网就拒（保守：宁可误伤）；网段写死成 `_BLOCKED_IPV4_NETWORKS` / `_BLOCKED_IPV6_NETWORKS` 两张常量表（不用 `is_private` 属性——语义随 Python 版本变过，安全边界不依赖解释器版本）；v4 拦 loopback/RFC1918/CGNAT(100.64)/link-local/0.0.0.0，v6 拦 ::1/::/ULA(fc00::/7)/fe80::/10/::ffff:0:0/96（v4-mapped 能当 v4 用，不拦就绕过）。重定向兜底用 httpx `event_hooks` request 钩子：0.28 对每一跳都 await 钩子（实测 3 跳 3 次调用），钩子里抛 ToolError 即中止该跳；钩子必须 async（AsyncClient 无条件 await，同步钩子 TypeError——实测踩到）。与 codex 的刻意差异：codex NetworkPolicy 是白名单模型（Restricted=精确域名 https 白名单）且默认 Unrestricted（企业托管），agentlab 无 config 体系，做内建**黑名单**默认全拦内网，管住「明显的、无心的」内网访问；DNS rebinding 不防（解析后建连前可能换解析结果，要自建 transport 钉死 IP，超出 8.5 目标），写进 docstring。验证：/tmp/test_fetch_network_policy.py 20 项全过（15 种内网写法含 `127.1`/`2130706433` inet_aton 简写、`::ffff:127.0.0.1` 变体 / 公网域名放行 / 钩子直调 / 本地服务器端到端拦截 / example.com 公网回归）；入口真实跑一条（模型 fetch 127.0.0.1:8000 被拦，读懂消息后主动解释并建议改 shell curl 且声明需确认）；ruff + mypy 全绿 |
 | 2026-12-15 | **deny_read：沙箱挡读敏感路径（8.5 之一，本提交）**：`--ro-bind / /` 只挡写不挡读，沙箱内命令能 `cat ~/.ssh/id_rsa` 读走秘密。`sandbox.py` 加 `DEFAULT_DENY_READ_PATHS`（`.ssh`/`.aws`/`.gnupg`/`.netrc`/`.git-credentials`/`.docker/config.json`），两档沙箱都生效：目录用 `--perms 000 --tmpfs + --remount-ro` 盖空（对齐 codex `append_existing_unreadable_path_args`），文件用 `--ro-bind-data /dev/null fd`（实测 bind /dev/null 设备节点在 user namespace 里 open 报 Permission denied、tmpfs 挂文件路径会把文件变目录，bind-data 是 codex 同款）；掩码排在 workspace bind 之后（bwrap 后挂优先，home 启动时秘密不被 bind 带回来）；不存在的路径跳过、workspace 自身防御。接口升级：`build_sandbox_argv` 返回 `(argv, bind_data_fds)`，shell `_execute` spawn 时 `pass_fds` 传递、finally 关闭父进程侧 fd。与 codex 的刻意差异：codex 清单来自 config 层支持 glob，agentlab 无 config 体系做内建默认。验证：/tmp/test_deny_read.sh 7 组（home 启动时 id_rsa Permission denied / /tmp workspace 同挡 / .netrc 读 0 字节 / 不存在跳过 / 普通命令+工作区可写回归 / read-only 写拒+挡读 / danger 裸跑）；真实端到端跑通（模型拒 cat 私钥是安全意识、`ls ~/.ssh` 被 command_policy 默认问人档拦住——policy 问询层 + 沙箱物理层两层关系照常）；ruff + mypy 全绿 |
-| 2026-12-15 | **架构评审 v1**　基于 `0cc9045` 完成离线复现、代码审查和[分批优化方案](architecture-review.md)，同步状态快照。未改运行代码 |
+| 2026-12-15 | **架构评审 v1**　基于 `0cc9045` 完成离线复现、代码审查和分批优化方案（验收见第 5 节），同步状态快照。未改运行代码 |
 | 2026-12-15 | **A 阶段数据保护**　完成 P0-1、P0-2 和 P1-7 的清理范围，真实 CLI 输出和限制见 §5.1 |
 | 2026-12-17 | **B1 执行语义（本提交）**：主循环只有 `tool_use` 才执行工具，最后一步拒绝本批（P0-1）；流式解析用 `saw_done` / `received_any_choice` 区分"流坏在半路"与"完整收尾"（P1-1，`StopReason` 新增 `incomplete`）；调用 ID 空/重复拒绝执行；`end_turn`/`max_tokens`/`refusal` 带调用块时丢弃调用块只留文本入历史（否则 assistant(tool_calls) 无 tool 结果 = 非法历史）。顺手修：会话坏行（顶层形状 + ts）只跳一行不崩溃、system prompt 审批文案对齐实际语义。验证见 §5.2；ruff + mypy 全绿 |
-| 2026-12-17 | **B2 context 预算（本提交）**：`fit` 改名 `compact`（`FitResult` → `CompactionResult`），检查点从 `Agent.run` 入口移到循环内——每轮发请求前检查预算，超了才压（幂等）；压缩与丢弃的保护区拆开——压缩是无损的，覆盖全部工具消息包括最近几条；丢弃才是破坏性的，仍护住 system 与最近 8 条。入口检查删除（第一轮循环门口的检查等价且能看到 system prompt）。边界：收工前被压的超大回填以压缩版落盘，靠 output_archive 读回。验证见 §5.3；ruff + mypy 全绿 |
+| 2026-12-17 | **B2 context 预算（本提交）**：`fit` 改名 `compact`（`FitResult` → `CompactionResult`），检查点从 `Agent.run` 入口移到循环内——每轮发请求前检查预算，超了才压（幂等）；压缩与丢弃的保护区拆开——截断保留消息配对，正文可能丢失，覆盖全部工具消息包括最近几条；丢弃才是破坏性的，仍护住 system 与最近 8 条。入口检查删除（第一轮循环门口的检查等价且能看到 system prompt）。边界：收工前被压的超大回填以压缩版落盘，靠 output_archive 读回。验证见 §5.3；ruff + mypy 全绿 |
 | 2026-12-17 | **B3 memory 生命周期（本提交）**：system prompt 第四段（记忆）从 CLI 入口挪到装配层 `_build_system_prompt` 每轮 run 重读重拼——save_memory 写盘后同一 REPL 下一轮立即可见；`_Options.system` 只含进程期固定的前三段；memory 读写路径同层。验证见 §5.4；ruff + mypy 全绿 |
 | 2026-12-17 | **B4 MCP 生命周期（本提交）**：`_JsonRpcEngine.drop_abandoned` 供 HTTP writer 发送前检查——排队期间调用方超时/取消的请求清出 pending、跳过不发出（server 不再白执行）；`McpClient.connect` 以 `should_send` 回调接线，stdio 收下不用（同步写入无排队窗口）；被跳过的请求顺带清出 pending 簿（原会泄漏），`fail_all` 后队列残留同样跳过；工具超时文案改为"结果未知，请先确认现状"，不诱导重试。验证见 §5.5；ruff + mypy 全绿 |
 | 2026-12-17 | **assemble.py CR 三个 🟡 修复（本提交）**：① try 提前覆盖 client 之后全部装配代码——装配路径任何一步抛错都 aclose httpx 连接池（manager 构造抛错由外层 finally 兜底，内层 finally 只负责已构造的 manager）；② `SYSTEM_PROMPT` 占位符 `{root}` 改为 `__ROOT__`，新增 `render_system_prompt` 用 `str.replace` 渲染——工作区路径含花括号不再 KeyError（CLI 调用点同步切换）；③ 文案"工具分三类（实列四行）"改为"工具分两组（内置 / MCP）"。验证：花括号路径渲染、装配两个断点抛错仍 aclose、真实 CLI 花括号工作区全链路；ruff + mypy 全绿 |
 | 2026-12-18 | 拆分 CLI、提示词、MCP 和记忆存储，延迟导入主循环与模型适配器。验证见 §5.6。 |
 | 2026-12-18 | 统一函数、变量和内部转换命名，Python 调用迁移与验证见 §5.7。 |
+| 2026-12-20 | 能力对标项目切换至 Hermes Agent（`91dbbc20`），移除旧参考仓库。Stage 3 增加 3.7 自我改进与技能复用，下一课仍为 3.1.4。 |
 
 ### 2026-11-18 的两条调整
 
@@ -1712,67 +1921,18 @@ M2 进展：`tools/base.py` ✅（3.6）→ `registry.py` ✅（3.11）→ `buil
 
 ---
 
+</details>
+
 ## 7. 已知问题
 
-新增风险、触发条件及验收方式见[评审 v2](architecture-review.md)。同名归档和同批编辑已在 A 阶段处理，最后一步执行工具与空流误判已在 B1 修复，逐请求预算已在 B2 落地，记忆逐轮刷新已在 B3 完成，MCP 排队超时后补发已在 B4 修复。评审 v2 四个批次全部落地。
+以下记录当前使用限制。遇到实际障碍或明确的数据风险时再评估改动。
 
-| 问题 | 影响 | 处理 |
-|---|---|---|
-| 没有自动化测试 | 重构时缺回归保护，改坏不会立刻报警 | 刻意如此（3.21 定调：使用者用 CLI 手测）；当前每步都现场跑真实请求验证 |
-| 会话无鉴权 | 知道 `session_id` 就能接上别人的对话 | 单机自用可接受；对外开放前必须加身份校验 |
-| **fs 工具能读到 `.env` 里的凭据** | `read_file .env` / `grep` 无权限层（3.14 撤掉后不设防），真 key 会进 prompt、进日志 | shell 已被「策略 + 审批 + 沙箱」管住，但 fs 工具仍是「路径收敛，不含权限」；别在有真凭据的目录里跑，或先用 `.env` 外的方式注入。会话文件已落盘到 `~/.agentlab/sessions/`（工作区外），旧表里「grep log/ 读到别的会话」的路径已断 |
-| **沙箱断网一刀切，无 opt-in 通道** | 联网命令「弹了审批也必失败」，没有受控网络通道 | 8.5 统一迭代：managed network（受控代理按需放行） |
-| **沙箱未做 seccomp / landlock** | 只有 bwrap（mount + user + network namespace），无 syscall 过滤 | 8.5 统一迭代：seccomp + landlock 纵深防御 |
-| 每次验证都花一次真实调用 | 调试时频繁重启会累积费用 | 已确认接受；请求都极短，成本以分计 |
-| Python 3.14 较新 | 个别第三方库可能没有适配 | 目前依赖均正常 |
-| 开发机文件工具异常 | DSH 的文件编辑工具无法覆盖 WSL 路径下的已有文件，只能用脚本改写 | 环境问题，与项目无关；不影响 GitHub 上传 |
-
-已解决（历史行，保留备查）：会话不持久（3.18/3.19 落盘 + `--resume`）、回答不是逐字出现的（M7 流式）、大输出存档（3.24）。单次任务内部仍可能超预算、压缩后路径提示以外内容不可读回，见评审 v2 P1-3。Shell 已遮挡部分家目录敏感路径，fetch 已加入目标和重定向检查。
-
----
-
-## 8. 如何运行
-
-```bash
-git clone <repo-url> MyAgent
-cd MyAgent
-
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -e ".[dev]"
-
-cp .env.example .env          # 填入 AGENTLAB_API_KEY
-sudo apt install bubblewrap   # M9 沙箱依赖（默认档位需要，缺了 shell 拒绝执行）
-```
-
-装好后 `agentlab` 就在 PATH 里（console script，入口 `agentlab.cli.main:main`）。
-
-```bash
-agentlab                                   # 交互模式：会话落盘到 ~/.agentlab/sessions/
-agentlab "把 README 前 3 行概括一下"         # 一次性模式：跑完也落盘
-agentlab -C ~/Downloads "整理这个月的发票"    # 换工作区根；不改你的 cwd
-agentlab --resume                           # 接着最近一个会话聊
-agentlab --resume 20261210-030303           # 恢复指定会话（对齐 codex resume；必须已存在）
-agentlab --max-steps 20 -v "重构 fs.py"      # 放宽步数 + 打开 [loop]/[think] 日志
-agentlab --sandbox read-only "跑测试"        # shell 沙箱档位（默认 workspace-write）
-agentlab --check-policy "git push"          # 离线看这条命令会被怎么判（allow/prompt/forbidden）
-agentlab -l                                 # 列会话就退出；--stats 看运行用量汇总
-agentlab --archive 20261210-030303          # 归档会话（移出 -l 主列表，--unarchive 恢复）
-agentlab --delete 20261210-030303           # 永久删除（先 y/N 确认；--yes 跳过，供脚本）
-agentlab --fork 20261210-030303             # 复制该会话开新枝继续聊（不带值 fork 最近）
-```
-
-交互里 `:help` 看命令、`:reset` 换新会话、`:q` 退出（打印"已落盘"）、Ctrl-C 只中断当前任务。
-stdout 上只有流式回答、轨迹、账；`-v` 的日志全在 stderr，重定向时不会混进结果。
-凭据照旧从 `.env` 读：`AGENTLAB_API_KEY` / `AGENTLAB_BASE_URL` / `AGENTLAB_MODEL`。
-
-三个按需文件，存在就自动生效：
-
-- `<工作区>/AGENTS.md`（+ `AGENTS.override.md` 个人覆盖）——项目指令，拼进 system prompt；
-- `~/.agentlab/command_policy.rules`——命令审批规则：`allow / prompt / forbidden 前缀… [@ 原因]`，
-  缩进 `?` / `!` 行是自检示例（加载时验证），`--check-policy` 可离线自测；
-- `<工作区>/.agentlab/skills/<技能名>/SKILL.md`——可复用技能（frontmatter 的 name/description + 正文），
-  目录自动注入，正文由模型按需 read_file。
-
-`Agent` 不往 stdout 写任何东西：`[think]` 截断、工具往返、token 账都在 `logging` 里（默认 stderr），
-stdout 只有回答 + 轨迹 + 一行汇总，重定向到文件时干净。
+| 范围 | 影响与使用建议 |
+|---|---|
+| 上下文 | 预算只估算消息。超预算时，工具正文和较早的用户指令可能丢失，保护区过大时仍会超预算。见 3.1.2。 |
+| 文件与凭据 | 文件工具限制工作区路径，仍可能读到工作区内的 `.env`。Shell 沙箱不会替文件工具或 MCP 做权限判断。避免把真实密钥放在可读取的项目文件内。 |
+| 项目配置 | 项目级 MCP 可以启动外部进程。只在可信工作区启用。会话面向本机单用户，按目录隔离。 |
+| Shell 与网络 | bwrap 沙箱模式默认断网，没有按次放行通道，也没有额外的 seccomp 或 Landlock 策略。fetch 已检查目标与重定向，域名解析与连接目标的一致性仍有限制。 |
+| 搜索和注入 | grep 扫描文件有上限，搜索未命中不代表不存在。项目指令和技能正文可能挤占消息预算。 |
+| CLI 与验证 | 部分单次任务失败仍可能返回退出码 0。回归以临时脚本和 CLI 现场验证为主。此前评审没有覆盖所有中断和规则文件损坏场景。 |
+| 暂缓项 | 程序化接口、批量新增交互命令和后台任务没有排期。多智能体协作先在 3.5 研究，是否实现取决于实验结果。 |

@@ -11,5 +11,5 @@ build/
 .sessions/
 log/
 .agentlab/
-/reference/codex/
+/reference/hermes-agent/
 AGENTS.override.md
