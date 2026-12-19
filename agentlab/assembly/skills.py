@@ -1,4 +1,4 @@
-"""技能（skills）的发现与目录格式化（对齐 codex 的 skills 语义）。
+"""发现并解析用户级与项目级技能，供 prompt.py 构建技能目录。
 
 技能 = 一个目录，里面一份 `SKILL.md`：YAML frontmatter（`name` / `description`）+
 Markdown 正文。和 codex 一样用「三级披露」：
@@ -91,40 +91,6 @@ def _scan_skills_directory(
     return skills
 
 
-def format_skills_catalog(skills: tuple[Skill, ...]) -> str:
-    """把技能清单拼成系统提示词的一段。空清单返回空串。
-
-    目录段统一列两级技能（名称 + 简介，供模型判断适用性）；项目级给正文路径
-    （按需 read_file），全局级把正文直接注入（home 沙箱读不到，见 load_skills）。
-    """
-    if not skills:
-        return ""
-    project_skills = [skill for skill in skills if not skill.inject_body]
-    global_skills = [skill for skill in skills if skill.inject_body]
-    lines = [
-        "## 可用技能（skills）",
-        "",
-        "项目级技能在 .agentlab/skills/ 下，每个是一个目录、内含 SKILL.md。",
-        "先按名称和简介判断哪个技能适用；决定用哪个后，先 read_file 它的 SKILL.md "
-        "读完整指引，再照着做。",
-        "",
-    ]
-    for skill in project_skills:
-        catalog_entry = (
-            f"- {skill.name}：{skill.description}（正文在 {skill.markdown_path.as_posix()}）"
-        )
-        lines.append(catalog_entry)
-    for skill in global_skills:
-        lines.append(f"- {skill.name}：{skill.description}（全局技能，正文已附在下方）")
-    if global_skills:
-        lines.append("")
-        lines.append("## 全局技能正文（来自 ~/.agentlab/skills，已注入，不需要 read_file）")
-        for skill in global_skills:
-            lines.append(f"### {skill.name}")
-            lines.append(skill.inject_body)
-    return "\n".join(lines)
-
-
 def _parse_frontmatter(contents: str) -> tuple[str | None, str | None]:
     """提取 `---` 包裹的 frontmatter 里的 name 和 description。
 
@@ -161,4 +127,4 @@ def _strip_frontmatter(contents: str) -> str:
     return contents.strip()
 
 
-__all__ = ["Skill", "SKILLS_DIR_NAME", "format_skills_catalog", "load_skills"]
+__all__ = ["Skill", "SKILLS_DIR_NAME", "load_skills"]

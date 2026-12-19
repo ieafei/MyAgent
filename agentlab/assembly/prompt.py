@@ -2,8 +2,8 @@
 
 from pathlib import Path
 
-from .memory import build_memory_section
-from .skills import format_skills_catalog, load_skills
+from ..storage.memory_store import MEMORY_FILE_PATH_DISPLAY, load_memory
+from .skills import Skill, load_skills
 
 SYSTEM_PROMPT = """你是运行在用户本机终端里的 agent，工作区根目录是 __ROOT__。
 
@@ -57,17 +57,68 @@ def _load_project_instructions(root: Path) -> str:
     return "\n\n".join(parts)
 
 
+def _build_skills_section(skills: tuple[Skill, ...]) -> str:
+    """把技能清单拼成系统提示词的一段。空清单返回空串。
+
+    目录段统一列两级技能（名称 + 简介，供模型判断适用性）；项目级给正文路径
+    （按需 read_file），全局级把正文直接注入（home 沙箱读不到，见 load_skills）。
+    """
+    if not skills:
+        return ""
+    project_skills = [skill for skill in skills if not skill.inject_body]
+    global_skills = [skill for skill in skills if skill.inject_body]
+    lines = [
+        "## 可用技能（skills）",
+        "",
+        "项目级技能在 .agentlab/skills/ 下，每个是一个目录、内含 SKILL.md。",
+        "先按名称和简介判断哪个技能适用；决定用哪个后，先 read_file 它的 SKILL.md "
+        "读完整指引，再照着做。",
+        "",
+    ]
+    for skill in project_skills:
+        catalog_entry = (
+            f"- {skill.name}：{skill.description}（正文在 {skill.markdown_path.as_posix()}）"
+        )
+        lines.append(catalog_entry)
+    for skill in global_skills:
+        lines.append(f"- {skill.name}：{skill.description}（全局技能，正文已附在下方）")
+    if global_skills:
+        lines.append("")
+        lines.append("## 全局技能正文（来自 ~/.agentlab/skills，已注入，不需要 read_file）")
+        for skill in global_skills:
+            lines.append(f"### {skill.name}")
+            lines.append(skill.inject_body)
+    return "\n".join(lines)
+
+
+def _build_memory_section() -> str:
+    """空记忆也保留使用说明，让模型知道如何保存第一条。"""
+    content = load_memory()
+    lines = [
+        "## 跨会话记忆（memory）",
+        "",
+        "以下是你过去积累的记忆（用户偏好、经验教训），跨会话、跨项目生效。",
+        "对话中了解到值得长期记住的事，用 save_memory 工具更新（合并已有条目、保持紧凑）。",
+        "",
+    ]
+    if content:
+        lines.append(content)
+    else:
+        lines.append(f"当前没有已存记忆（文件 {MEMORY_FILE_PATH_DISPLAY} 还不存在或为空）。")
+    return "\n".join(lines)
+
+
 def build_base_prompt(root: Path, system: str | None = None) -> str:
     """--system 仅覆盖通用规则，用户指令和技能仍然保留。"""
     sections = (
         system or render_system_prompt(root),
         _load_project_instructions(root),
-        format_skills_catalog(load_skills(root)),
+        _build_skills_section(load_skills(root)),
     )
     return "\n\n".join(section for section in sections if section)
 
 
 def build_system_prompt(base_prompt: str) -> str:
     """每轮重新加载记忆，同一 REPL 里上轮的写入立即可见。"""
-    memory_section = build_memory_section()
+    memory_section = _build_memory_section()
     return f"{base_prompt}\n\n{memory_section}" if base_prompt else memory_section

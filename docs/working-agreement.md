@@ -152,7 +152,7 @@
 
 ---
 
-## 11. 功能落地流程图样例：跨会话记忆（2026-12-18 更新）
+## 11. 功能落地流程图样例：跨会话记忆（2026-12-20 更新）
 
 设计见 [goal-and-design §4.16](goal-and-design.md)。用一次保存和下一轮读取说明各文件的分工。
 
@@ -165,7 +165,7 @@
   assembly/assemble.py · run_agent()
     ├─ 注册 tools/builtin/memory.py · SaveMemory
     └─ assembly/prompt.py · build_system_prompt()
-         └─ assembly/memory.py · build_memory_section()
+         └─ assembly/prompt.py · _build_memory_section()
               └─ storage/memory_store.py · load_memory()
 
 模型调用 save_memory(content)

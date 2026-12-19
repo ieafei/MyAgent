@@ -73,9 +73,8 @@ MyAgent/
 │   │       └── memory.py   ← ✅ 跨会话记忆写路径：save_memory 工具
 │   ├── assembly/           ← ✅ 装配层（2026-12-11 从 cli/ 分出）
 │   │   ├── assemble.py     ← ✅ 装配：每 run 重建客户端/注册表/Agent
-│   │   ├── prompt.py       ← 基础提示词与每轮系统提示词拼装
-│   │   ├── skills.py       ← ✅ 技能发现与目录格式化（M10）
-│   │   └── memory.py       ← ✅ 每轮读取并格式化记忆段
+│   │   ├── prompt.py       ← 组装通用规则、项目指令、技能目录与每轮记忆
+│   │   └── skills.py       ← ✅ 技能发现与 SKILL.md 解析（M10）
 │   └── cli/                ← 终端客户端（原 cli.py 拆包）
 │       ├── __init__.py     ← 包说明
 │       ├── main.py         ← 命令行与模块启动入口，加载环境变量并分发任务
@@ -1405,7 +1404,7 @@ shell.py 执行前先查策略：`forbidden` 直接拒（带原因）、`allow` 
 | M8 | 上下文与审批（对齐 codex） | ✅ 2026-12-03/04：AGENTS.md 项目指令 + command_policy（allow/prompt/forbidden + 自检 + `--check-policy`）（3.27） |
 | M9 | sandbox（OS 级隔离） | ✅ 2026-12-07：bwrap 三档（read-only / workspace-write / danger-full-access）（3.28）；已知缺陷记 8.5，M10–M12 后统一迭代 |
 | M10 | 可扩展：skills + MCP | ✅ 2026-12-09：skills 3.29、客户端 3.30（mcp_client.py）、编排层 + CLI 接线 3.31（mcp_manager.py：required/optional、mcp__ 前缀、`.agentlab/mcp.toml`） |
-| M11 | 跨会话记忆 | ✅ 2026-12-11：读注入（`assembly/memory.py`）+ `save_memory` 写落盘（`tools/builtin/memory.py`，`b7246ee`）。原「程序化接口」（exec --json / SDK）按 12-10 定调搁置 |
+| M11 | 跨会话记忆 | ✅ 2026-12-11：读注入（`assembly/prompt.py`）+ `save_memory` 写落盘（`tools/builtin/memory.py`，`b7246ee`）。原「程序化接口」（exec --json / SDK）按 12-10 定调搁置 |
 | M12 | 会话管理 | ✅ delete / archive / unarchive / fork / `-l` 标题 / `--resume <ID>` 已落地（对齐 codex）；slash commands 扩充搁置（2026-12-14 定调不做，缺哪个加哪个）；多 agent 搁置 |
 
 ---
