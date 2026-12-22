@@ -42,7 +42,7 @@ M1–M12 是构建基础能力的产品里程碑。Stage 1–3 是在这些能�
 
 ## Stage 3 Agent 特性学习
 
-每个专题先提出一个可验证的问题，记录 MyAgent 当前表现，再读本地 `reference/hermes-agent/` 的相关实现（[获取源码](../README.md#能力对标)）。固定任务、模型和预算，比较不同策略的效果。理解取舍后决定是否写代码。需要实现时，一次推进一个文件，并通过真实任务验证。
+每个专题按能独立运行的小改动拆课。每课先提出一个可验证的问题，记录 MyAgent 当前表现，再读本地 `reference/hermes-agent/` 的相关实现（[获取源码](../README.md#能力对标)）。当课完成对应的最小改动，固定任务、模型和预算，比较改动前后的效果，结合代码讲清取舍。按[协作约定](working-agreement.md#1-开发节奏)逐课推进，不把实现留到专题末尾。
 
 | 专题 | 主题 | 要回答的问题 | 用 MyAgent 做什么实验 |
 |---|---|---|---|
@@ -67,7 +67,7 @@ M1–M12 是构建基础能力的产品里程碑。Stage 1–3 是在这些能�
 | 3.1.5 上下文与长期记忆 | 哪些信息只在当前任务有用？ | 对比同一任务的下一步、同一会话的下一轮和全新会话。 |
 | 3.1.6 上下文策略评估 | 哪种策略更适合给定任务？ | 固定任务和预算，对比正确率、证据保留、重复工具调用与 token 用量。 |
 | 3.1.7 Part 1 · Context Selection | 模型怎样找到并读取适用的技能？ | 自动发现用户级和项目级技能，比较系统提示词大小，观察模型如何按需读取正文与参考资料。 |
-| 3.1.7 Part 2 · Context Compression | 超预算时，哪些证据还留在会话里？ | 从一次文件读取开始，对照会话历史与实际请求，再分别研究摘要范围、滚动摘要和本地裁剪。 |
+| 3.1.7 Part 2 · Context Compression | 超预算时，哪些证据还留在会话里？ | 对照 Hermes 的活动历史与存档，比较连续追问、重启和分叉时的摘要次数与证据保留。 |
 
 3.1.4 从 MyAgent 的 [compact_messages()](../agentlab/core/context.py) 和 Hermes 的 `agent/context_compressor.py` 中的 `ContextCompressor.compress()` 入手。跟踪 Hermes 何时裁剪工具输出、哪些首尾消息保留原文、哪些中间消息进入摘要。沿用四份日志，检查下一次请求能否同时保留“只分析，不修改文件”、第一份日志第 200 行的 E7 和已检查的文件范围。
 
@@ -122,7 +122,13 @@ cli/repl.py → storage/          追加本轮会话消息，记录用量
 
 ### 4.9 上下文预算
 
-[compact_messages()](../agentlab/core/context.py) 默认按 24,000 token 粗估消息预算，独立发送的工具定义不计入该估算。超预算时，先把长工具结果截至开头 300 个字符并附原长度，再从最早的消息组开始删除。system 和最近 8 条消息受到删除保护，工具正文仍可能被截短。保护区放不下时可以超预算。
+[Agent.run()](../agentlab/core/agent.py) 每步从活动历史整理请求，默认预算为 24,000 token，只粗估消息。对照 Hermes Agent `91dbbc20` 的 [压缩区间](../reference/hermes-agent/agent/context_compressor_window.py#L186)、[近期消息预算](../reference/hermes-agent/agent/context_compressor_tail.py#L26)和[分项交接](../reference/hermes-agent/agent/context_compressor.py#L3579)，MyAgent 采用以下简化规则。
+
+1. **选择区间**。[plan_summary()](../agentlab/core/context.py#L121) 只在超预算时工作。保留 system、首次压缩时的开场任务、本轮用户原话和最新一组消息。从末尾按调用组保留约一半预算的近期消息，目标上限 10,000 token，最新组单独超限也不拆。先尝试交接旧对话，再考虑本轮较早的工具组。
+2. **生成交接**。在摘要请求的预算内选连续区间，原文放不下的组可以跳过，不能把跳过的组覆盖掉。每次无工具请求合并区间内已有摘要与新增证据，记录约束、证据来源、进度和不确定项。仅当正常结束、正文非空、无工具调用且更短时替换该区间。每次替换后重新计算预算和区间，满足预算、无可用区间、请求失败或结果未采用时停止。参考 Hermes 的 [max_attempts](../reference/hermes-agent/agent/agent_init.py#L1321)，MyAgent 在每次主模型请求前最多尝试 3 次。已有摘要本身的长度不计入新增内容门槛。每次返回的已知用量均计入总量。
+3. **裁剪本次请求**。[compact_messages()](../agentlab/core/context.py#L202) 在独立列表里按需缩短工具结果，保留头尾，仍超预算时整组移除旧消息。保护 system、本轮用户原话及最近 8 条消息不被整条移除。保护区过大仍可能超预算。临时裁剪不写回会话。
+
+Hermes 可以在规划阶段预裁工具，再用 `summary_view()` 还原摘要区间的工具原文。MyAgent 直接在活动消息上划分区间，摘要完成后才裁剪请求。摘要可能遗漏细节，原始记录的读取方式见 §4.14。
 
 ### 4.10 工具与工作区
 
@@ -150,7 +156,12 @@ cli/repl.py → storage/          追加本轮会话消息，记录用量
 | 会话 | 历史对话与工具调用、结果 | 追加至 JSONL，可跨进程恢复 |
 | 单次任务 | 技能目录、系统提示词、客户端、工具注册表、Agent 和 MCP 连接 | 每次用户提交任务时组装，结束后关闭连接 |
 
-[CLI](../agentlab/cli/repl.py) 从返回消息的最后一条 user 开始追加本轮内容。此前已保存的历史不会被压缩结果覆盖。如果本轮工具正文在任务结束前已经被截短，追加的也可能是截短版。
+对照 Hermes 默认的 [in_place](../reference/hermes-agent/hermes_cli/config_defaults.py#L666) 路径和 [archive_and_compact()](../reference/hermes-agent/persistence/sqlite/conversation/_store/messages.py#L862)。同一会话 ID 下保留可查的原始消息，后续推理接着压缩后的活动历史继续。Hermes 用 SQLite 事务更新活动标记，MyAgent 复用现有的目录锁、版本检查和追加式 JSONL。
+
+- [CLI](../agentlab/cli/repl.py#L291) 从 `AgentResult.messages` 的最后一条 user 开始，追加本轮原始 `message` 行。此前的消息不重复追加。工具分页和输出上限仍然生效。
+- 只有本轮采用新摘要并正常返回结果，才额外追加一行 `compaction`，保存含最终回答的活动历史。它不含动态 system 和临时裁剪结果。会话保存成功后，内存中的 `Session.messages` 同步切换到这份历史。
+- [SessionStore](../agentlab/storage/session.py#L319) 重开时按最后一份有效压缩记录及后续消息恢复，默认按 60 条裁剪，尽量保留最近的摘要。旧文件没有压缩记录，照常回放。`get_session_transcript()` 忽略压缩记录和条数限制，供查阅原始消息。分叉仍复制完整文件。
+- 每次产生新摘要会重复保存保留的近期消息，换取简单的恢复过程。JSONL 多行追加没有 SQLite 的事务保证。若末尾压缩记录截断，读回时跳过坏行，使用上一份有效记录和后续可读的原始消息。
 
 **会话 ID 全局唯一**　同一个 `SessionStore.directory` 下，活动区 `{id}.jsonl` 与归档区 `archived/{id}.jsonl` 共用一套 ID。切换工作区不会改变它。使用不同的 `AGENTLAB_SESSIONS` 目录可以隔离历史。
 
