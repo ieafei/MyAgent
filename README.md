@@ -140,9 +140,26 @@ stdout 只有回答、轨迹、一行汇总；日志（`[loop]` / `[think]`）�
 ## 可选配置
 
 - `AGENTLAB_API_KEY`、`AGENTLAB_BASE_URL` 和 `AGENTLAB_MODEL` 可在环境或 `.env` 中设置。工作区文件优先于 `~/.agentlab/.env`，已有环境变量优先。
-- 工作区 `AGENTS.md` 和 `AGENTS.override.md` 提供项目指令。`.agentlab/skills/<技能名>/SKILL.md` 声明技能名称、简介和正文，模型可以按需读取。
+- 工作区 `AGENTS.md` 和 `AGENTS.override.md` 提供项目指令。
+- 每次提交任务时自动发现 `~/.agentlab/skills/<目录>/SKILL.md` 和工作区 `.agentlab/skills/<目录>/SKILL.md`。同名技能优先使用项目版本。
 - `~/.agentlab/command_policy.rules` 配置命令前缀的 `allow`、`prompt`、`forbidden` 规则。可用缩进的 `?` 和 `!` 行写自检示例。
 - `.agentlab/mcp.toml` 配置外部工具。用户级与项目级配置的合并规则见[存储与配置](docs/goal-and-design.md#415-用户级与项目级存储)。
+
+### 让模型自动选择技能
+
+例如，在 `~/.agentlab/skills/report/SKILL.md` 中写入以下内容。头部的 `description` 必须写成一行，描述清楚适用场景。省略 `name` 时使用目录名。
+
+```markdown
+---
+name: report
+description: 用户要求按团队规范生成资产审查报告时使用。
+---
+用一行列出资产名、审查结论和依据。缺少检查结果时写“待检查”。
+```
+
+在终端运行 `agentlab "请按团队规范生成资产审查报告，资产名是 Maple。"`，观察轨迹中是否出现 `view_skill {"name":"report"}`。同一交互会话里新增或修改技能，下一次提问就会重新发现。
+
+系统提示词只列名称和简介。匹配后，模型可以调用 `view_skill` 读取指引，也可以按指引传入 `reference` 读取该技能 `references/` 下的文件。请使用普通文件和目录，技能读取不跟随符号链接。已读取的正文会作为工具结果进入会话历史。
 
 ## 文档
 

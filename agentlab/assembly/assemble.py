@@ -21,12 +21,14 @@ from ..tools.builtin.fetch import make_fetch_tool
 from ..tools.builtin.fs import make_file_tools
 from ..tools.builtin.memory import SaveMemory
 from ..tools.builtin.shell import Approver, make_shell_tool
+from ..tools.builtin.view_skill import ViewSkill
 from ..tools.command_policy import CommandPolicy
 from ..tools.mcp.config import load_mcp_servers
 from ..tools.mcp.manager import McpManager
 from ..tools.registry import ToolRegistry
 from ..tools.sandbox import SandboxMode
 from .prompt import build_system_prompt
+from .skill_discovery import discover_skills
 
 log = logging.getLogger("agentlab.assembly.assemble")
 
@@ -35,8 +37,7 @@ log = logging.getLogger("agentlab.assembly.assemble")
 class AgentOptions:
     """一次进程启动后不再变化的东西。放一起是为了传参时不用排七个位置参数。
 
-    `base_prompt` 只含进程期固定的三段（通用规则 + AGENTS.md + skills）——
-    第四段（跨会话记忆）每轮 run 由 `build_system_prompt` 重读重拼。
+    `base_prompt` 只含通用规则和项目指令。技能目录和记忆随任务刷新。
     """
 
     root: Path
@@ -74,6 +75,11 @@ async def run_agent(
             tool_registry.register_tool(tool)
         tool_registry.register_tool(make_fetch_tool(output_archive))
         tool_registry.register_tool(SaveMemory())
+        skills = discover_skills(options.root)
+        if skills:
+            tool_registry.register_tool(
+                ViewSkill({skill.name: skill.markdown_path for skill in skills})
+            )
         # 审批规则每 run 重新读一次：文件很小，换来"随手改了 rules 不用重启进程"。
         command_policy = CommandPolicy.load_policy()
         # approve 只透传，不看内容：`run_agent` 的职责是"跑任务"，不该知道终端长什么样。
@@ -96,7 +102,7 @@ async def run_agent(
             agent = Agent(
                 llm_client=llm_client,
                 tool_registry=tool_registry,
-                system_prompt=build_system_prompt(options.base_prompt),
+                system_prompt=build_system_prompt(options.base_prompt, skills),
                 max_steps=options.max_steps,
             )
             return await agent.run(text, history, on_event=on_event)

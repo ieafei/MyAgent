@@ -66,6 +66,8 @@ M1–M12 是构建基础能力的产品里程碑。Stage 1–3 是在这些能�
 | 3.1.4 语义压缩与任务交接摘要 | 怎样让模型压缩历史后仍能继续任务？ | 比较固定截断与保留目标、约束、进度、证据、待办的交接摘要。 |
 | 3.1.5 上下文与长期记忆 | 哪些信息只在当前任务有用？ | 对比同一任务的下一步、同一会话的下一轮和全新会话。 |
 | 3.1.6 上下文策略评估 | 哪种策略更适合给定任务？ | 固定任务和预算，对比正确率、证据保留、重复工具调用与 token 用量。 |
+| 3.1.7 Part 1 · Context Selection | 模型怎样找到并读取适用的技能？ | 自动发现用户级和项目级技能，比较系统提示词大小，观察模型如何按需读取正文与参考资料。 |
+| 3.1.7 Part 2 · Context Compression | 超预算时，哪些证据还留在会话里？ | 从一次文件读取开始，对照会话历史与实际请求，再分别研究摘要范围、滚动摘要和本地裁剪。 |
 
 3.1.4 从 MyAgent 的 [compact_messages()](../agentlab/core/context.py) 和 Hermes 的 `agent/context_compressor.py` 中的 `ContextCompressor.compress()` 入手。跟踪 Hermes 何时裁剪工具输出、哪些首尾消息保留原文、哪些中间消息进入摘要。沿用四份日志，检查下一次请求能否同时保留“只分析，不修改文件”、第一份日志第 200 行的 E7 和已检查的文件范围。
 
@@ -112,7 +114,7 @@ cli/repl.py → storage/          追加本轮会话消息，记录用量
 
 ### 4.7 工具调度
 
-连续的 `read_file`、`list_files`、`grep` 最多 4 个并行。遇到写入或其他未明确允许并行的工具，先等前面的读取结束，再单独执行。后续读取等它完成后再开始。
+连续的 `read_file`、`list_files`、`grep`、`view_skill` 最多 4 个并行。遇到写入或其他未明确允许并行的工具，先等前面的读取结束，再单独执行。后续读取等它完成后再开始。
 
 ### 4.8 工具结果配对
 
@@ -134,7 +136,7 @@ cli/repl.py → storage/          追加本轮会话消息，记录用量
 
 `ToolResult` 包含 `content`、`is_error` 和 `truncated`。工具层默认对超过 24,000 **字符**的输出保留头尾，尽量按行截断。这个限制独立于 §4.9 的消息预算。
 
-启用存档时，超过 2,000 字符的输出会尝试在工作区保存全文。存档成功后将路径放在正文开头，让模型可以通过 `read_file` 按需取回。长文件优先使用 `offset` 和 `limit` 分页。
+`view_skill` 设置 `archive_output = False`，技能正文仍作为工具结果返回给模型并进入会话历史，只跳过工作区的额外存档。其他工具启用存档时，超过 2,000 字符的输出会尝试在工作区保存全文。存档成功后将路径放在正文开头，让模型可以通过 `read_file` 按需取回。长文件优先使用 `offset` 和 `limit` 分页。
 
 ### 4.13 验证方法
 
@@ -144,9 +146,9 @@ cli/repl.py → storage/          追加本轮会话消息，记录用量
 
 | 生命周期 | 保存什么 | 何时刷新 |
 |---|---|---|
-| CLI 进程 | 通用规则、项目指令和技能目录 | 进入对话时加载 |
+| CLI 进程 | 通用规则和项目指令 | 进入对话时加载 |
 | 会话 | 历史对话与工具调用、结果 | 追加至 JSONL，可跨进程恢复 |
-| 单次任务 | 系统提示词、客户端、工具注册表、Agent 和 MCP 连接 | 每次用户提交任务时组装，结束后关闭连接 |
+| 单次任务 | 技能目录、系统提示词、客户端、工具注册表、Agent 和 MCP 连接 | 每次用户提交任务时组装，结束后关闭连接 |
 
 [CLI](../agentlab/cli/repl.py) 从返回消息的最后一条 user 开始追加本轮内容。此前已保存的历史不会被压缩结果覆盖。如果本轮工具正文在任务结束前已经被截短，追加的也可能是截短版。
 
@@ -170,13 +172,13 @@ cli/repl.py → storage/          追加本轮会话消息，记录用量
 | 会话与用量 | 默认使用 `~/.agentlab/sessions/` 和 `~/.agentlab/run_usage.jsonl`，可通过 `AGENTLAB_SESSIONS` 和 `AGENTLAB_RUN_USAGE` 指定位置。 |
 | 环境变量 | 进程已有值优先，再读工作区 `.env`，最后由 `~/.agentlab/.env` 补全。 |
 | 项目指令 | 依次拼接 `~/.agentlab/AGENTS.md`、工作区 `AGENTS.md` 和 `AGENTS.override.md`。 |
-| 技能 | 合并 `~/.agentlab/skills/` 与工作区 `.agentlab/skills/`，同名以项目为准。用户级技能正文直接注入，项目级技能正文按需读取。 |
+| 技能 | 合并 `~/.agentlab/skills/` 与工作区 `.agentlab/skills/`，同名以项目为准。[discover_skills()](../agentlab/assembly/skill_discovery.py) 每次任务只解析头部，系统提示词列出名称和简介。有技能时注册 [view_skill](../agentlab/tools/builtin/view_skill.py)，模型按名称读取指引，引用资料限于该技能的 `references/` 子目录。 |
 | MCP | 合并 `~/.agentlab/mcp.toml` 与工作区 `.agentlab/mcp.toml`，同名服务以项目为准。 |
 | 跨会话记忆 | `~/.agentlab/memories/MEMORY.md`，跨项目生效。 |
 | 大输出存档 | 工作区 `.agentlab/output_archive/`，文件工具可按相对路径读取。 |
 
 ### 4.16 跨会话记忆
 
-[build_system_prompt()](../agentlab/assembly/prompt.py) 每次任务开始时把最新记忆追加在基础提示词之后。文件为空时也说明如何保存第一条记忆。同一任务内的多次模型请求复用这份提示词。
+[build_system_prompt()](../agentlab/assembly/prompt.py) 每次任务开始时把技能目录和最新记忆追加在基础提示词之后。文件为空时也说明如何保存第一条记忆。同一任务内的多次模型请求复用这份提示词。
 
 模型通过 [save_memory](../agentlab/tools/builtin/memory.py) 提交合并后的完整内容。[存储层](../agentlab/storage/memory_store.py) 读取全文，拒绝空内容或超过 8,000 字符的写入。项目规则由用户维护，跨会话记忆用于记录偏好和经验。

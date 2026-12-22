@@ -1,8 +1,10 @@
 # MyAgent · 项目与学习进度
 
-> 更新于 2026-12-20 · 路线和设计见[三阶段总纲](goal-and-design.md)，开发方式见[协作约定](working-agreement.md)。
+> 更新于 2026-12-22 · 路线和设计见[三阶段总纲](goal-and-design.md)，开发方式见[协作约定](working-agreement.md)。
 
-**下次从 3.1.4「语义压缩与任务交接摘要」继续。** 先读 `reference/hermes-agent/agent/context_compressor.py` 的 `ContextCompressor.compress()`，再沿用四份日志的例子，比较固定截断和语义摘要能否保留用户约束、错误位置和任务进度。
+**当前进度 · 3.1.7 上下文工程实战**　Part 1「Context Selection · 上下文选择」已理解。Part 2「Context Compression · 上下文压缩」的代码还需要逐步学习，暂不进入 3.2 RAG。
+
+**下次只看一个问题**　同一份工具结果，本次请求裁短后，会话里还剩什么？从 [Agent.run()](../agentlab/core/agent.py) 入手，用一次文件读取对照发给模型的消息和返回的历史。讲完停下来讨论，再看摘要区间的选择。
 
 **当前对标项目为 [Hermes Agent](https://github.com/NousResearch/hermes-agent)**。本地参考版本为 `91dbbc20`，获取和运行方式见 [README](../README.md#能力对标)。早期开发笔记和验收记录中的 Codex 对照仅说明当时的设计来源。
 
@@ -11,7 +13,7 @@
 | 基础能力 M1–M12 | 已完成 | [里程碑](#4-里程碑) |
 | Stage 1 · 数据保护（A） | 已完成 | [会话、同批编辑、输出存档](#stage-1-验收) |
 | Stage 2 · 核心重构（B1–B4） | 已完成 | [四批验收与目录、命名调整](#stage-2-验收) |
-| Stage 3 · Agent 特性学习 | 进行中 | [3.1 上下文工程](#stage-3-学习记录)已讲完前三课，3.2 RAG 至 3.7 自我改进与技能复用尚未开始 |
+| Stage 3 · Agent 特性学习 | 进行中 | [3.1 上下文工程](#stage-3-学习记录)已理解技能按需读取，接下来学习压缩代码。3.2 RAG 至 3.7 尚未开始。 |
 
 快速查阅 · [运行现状](#1-状态快照) · [目录](#2-目录现状) · [早期实现记录](#3-早期实现记录) · [变更记录](#6-变更记录) · [已知问题](#7-已知问题) · [运行说明](../README.md#快速开始)
 
@@ -24,9 +26,13 @@
 | 3.1.1 上下文的组成与动态变化 | 已讲完 | 工具执行成功后，还要检查证据是否进入下一次请求。 |
 | 3.1.2 上下文预算与 Token 管理 | 已讲完 | 保护最近消息仍可能丢失关键证据和原始指令。 |
 | [3.1.3 上下文选择与按需加载](#313-上下文选择与按需加载) | 已讲完 | 信息位置已知时直接读取，未知时先定位。区分程序读入文件与模型看到正文。 |
-| 3.1.4 语义压缩与任务交接摘要 | 下一课 | 保留继续任务需要的约束、进度和证据。 |
-| 3.1.5 上下文与长期记忆 | 待学习 | 分清任务、会话与跨会话信息。 |
-| 3.1.6 上下文策略评估 | 待学习 | 用同一组任务比较不同策略。 |
+| 3.1.4 语义压缩与任务交接摘要 | 已讲完 | 摘要要读到原始证据。保留用户原话，用工具结果核对进度。 |
+| 3.1.5 上下文与长期记忆 | 已讲完 | 区分历史回放和记忆注入，按任务范围与证据时效决定是否沿用。 |
+| 3.1.6 上下文策略评估 | 已讲完 | 分开测证据、答案和执行成本。检索后补读能取回关联字段，摘要调用也要计入成本。 |
+| [3.1.7 Part 1 · Context Selection](#317-上下文工程实战) | 已理解 | 自动发现技能，只注入名称和简介，按需读取正文和参考资料。 |
+| 3.1.7 Part 2 · Context Compression | 待逐步学习 | 先看本次请求和会话历史的区别，再分轮学习摘要区间、滚动摘要和本地裁剪。 |
+
+> 3.1.1–3.1.6 记录改造前的行为。旧版 `inject_body` 与固定截断逻辑可用 `git show bf1aac7:agentlab/assembly/skills.py` 和 `git show bf1aac7:agentlab/core/context.py` 查看。
 
 ### 3.1.1 模型在下一步能看到什么
 
@@ -159,11 +165,49 @@ if compaction.has_changes:
 | 读取项目 `SKILL.md` 后 | 可见 | 可见 | 仅有正文给出的路径 |
 | 读取 `references/list.md` 后 | 可见 | 可见 | 可见 |
 
-[扫描技能目录](../agentlab/assembly/skills.py#L76)时，Python 已读过两份文件。决定模型能看到什么的是 [inject_body](../agentlab/assembly/skills.py#L88) 和 [`_build_skills_section()`](../agentlab/assembly/prompt.py#L60)。项目级正文按需读取。用户目录在本次工作区之外，直接调用 `read_file` 返回“路径越界”，所以装配层提前注入用户级正文。代价是本次任务只需要 `lod`，每次请求仍携带 `report` 正文。
+旧版扫描技能目录时，Python 已读过两份文件。决定模型能看到什么的是 `inject_body` 和 [`_build_skills_section()`](../agentlab/assembly/prompt.py#L60)。项目级正文按需读取。用户目录在本次工作区之外，直接调用 `read_file` 返回“路径越界”，所以装配层提前注入用户级正文。代价是本次任务只需要 `lod`，每次请求仍携带 `report` 正文。
 
 对照 Hermes 的 `tools/skills_tool.py`，`skills_list()` 提供技能名称和简介，`skill_view()` 读取选中技能的正文并列出关联文件。普通资料可以按行取证。选中技能后应读完整指引，再按任务选择引用资料，避免遗漏适用条件。
 
 **判断方法**　把做第一步决定必需的信息放进初始请求。对其余内容，先提供足以判断用途的简介和可访问的位置。只有模型确实能按这个位置取回正文，按需加载才可行。
+
+### 3.1.7 上下文工程实战
+
+#### Part 1 · Context Selection · 已理解
+
+[discover_skills()](../agentlab/assembly/skill_discovery.py) 依次扫描用户和项目目录，读到第二个 `---` 就停。同名时项目版本覆盖用户版本。[run_agent()](../agentlab/assembly/assemble.py) 用同一份清单生成系统提示词和工具可访问的路径表。没有技能时，两者都省略。通用 `read_file` 仍受工作区限制。
+
+临时目录中放两个用户技能和一个项目技能，其中一个无关技能有 10,000 字符正文。对同一工作区测量完整系统提示词，改造前为 11,138 字符，改造后为 931 字符，减少约 91.6%。这个数字不含工具声明和后续工具结果。已读取的正文仍会随会话历史回放。
+
+[ViewSkill](../agentlab/tools/builtin/view_skill.py) 向模型注册为 `view_skill`，参数声明如下。
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "name": {"type": "string", "description": "可用技能目录中的名称"},
+    "reference": {"type": "string", "description": "如 references/checklist.md"}
+  },
+  "required": ["name"],
+  "additionalProperties": false
+}
+```
+
+真实 CLI 向 `deepseek-flash` 提问“请按团队规范生成资产审查报告，资产名是 Maple。”没有提供技能名。以下节选保留实测时的旧工具名 `skill_view`，省略了第一步同时发起的 `list_files` 和技能头部。当前调用名为 `view_skill`。
+
+```text
+skill_view {"name":"report"}
+先读取 references/code.md，严格按其中的格式生成一行报告，不需要其他内容。
+
+skill_view {"name":"report","reference":"references/code.md"}
+格式：资产名 + 空格 + 验收码 RPT-7603
+
+Maple RPT-7603
+```
+
+共 3 步，输入 7,033 token，其中缓存命中 4,480，输出 241。模型是否匹配取决于简介与任务。另用本地模拟客户端验证了空目录、同一进程中新建技能、项目覆盖、拒绝越界及符号链接、长技能不写工作区副本。
+
+改名后用注册表对同一份 3,000 字符的技能做本地对照。两次都返回 3,000 字符，`archive_output=False` 时项目中没有额外文件，临时打开时生成一份 `.agentlab/output_archive/` 副本。长输出仍受工具层的长度限制。
 
 ---
 
@@ -172,8 +216,8 @@ if compaction.has_changes:
 | 项 | 值 |
 |---|---|
 | 入口 | `agentlab` 或 `python -m agentlab.cli.main`，支持交互和单次任务。用 `-l`、`--resume [ID]`、`--fork [ID]`、`--archive`、`--unarchive`、`--delete` 管理会话 |
-| 工具 | 8 个内置工具（5 个文件工具、shell、fetch、save_memory），另可加载 stdio / HTTP MCP 工具。Shell 使用命令策略、按需确认与 bwrap。当前 `--sandbox read-only` 仅约束 Shell |
-| 提示词 | 进入对话前加载通用指令、AGENTS.md 和技能。每轮任务重新读记忆、拼提示词，并重建客户端、工具注册表和 Agent。管理命令跳过提示词装配 |
+| 工具 | 常驻 8 个内置工具（5 个文件工具、shell、fetch、save_memory），发现技能时增加 view_skill，另可加载 stdio / HTTP MCP 工具。Shell 使用命令策略、按需确认与 bwrap。当前 `--sandbox read-only` 仅约束 Shell |
+| 提示词 | 进入对话前加载通用指令和 AGENTS.md。每轮任务重新发现技能、读记忆、拼提示词，并重建客户端、工具注册表和 Agent。管理命令跳过提示词装配 |
 | 存储 | 用户目录保存会话、运行用量和跨会话记忆。工作区保存大输出副本。详见[设计 §4.15](goal-and-design.md#415-用户级与项目级存储) |
 | 代码规模 | `agentlab/` 下共 44 个 Python 文件，保留 6 个一级子包 |
 | 验证 | 重构验收时 `ruff check` 和严格 mypy 均通过。评审采用临时工作区与模拟响应，未调用付费模型。功能交付仍按[协作约定](working-agreement.md)现场验证 |
@@ -221,11 +265,12 @@ MyAgent/
 │   │       ├── fs.py       ← ✅ 5 个文件工具（工作区路径约束）
 │   │       ├── shell.py    ← ✅ 命令执行：策略→按需审批→沙箱
 │   │       ├── fetch.py    ← ✅ GET 网页/接口，目标检查与二进制拒收
+│   │       ├── view_skill.py ← ✅ view_skill 按名称读取技能和引用资料
 │   │       └── memory.py   ← ✅ 跨会话记忆写路径：save_memory 工具
 │   ├── assembly/           ← ✅ 装配层（2026-12-11 从 cli/ 分出）
 │   │   ├── assemble.py     ← ✅ 装配：每 run 重建客户端/注册表/Agent
 │   │   ├── prompt.py       ← 组装通用规则、项目指令、技能目录与每轮记忆
-│   │   └── skills.py       ← ✅ 技能发现与 SKILL.md 解析（M10）
+│   │   └── skill_discovery.py ← ✅ 每轮发现两级技能，只解析 SKILL.md 头部
 │   └── cli/                ← 终端客户端（原 cli.py 拆包）
 │       ├── __init__.py     ← 包说明
 │       ├── main.py         ← 命令行与模块启动入口，加载环境变量并分发任务
@@ -1571,7 +1616,7 @@ shell.py 执行前先查策略：`forbidden` 直接拒（带原因）、`allow` 
 | M7 | 流式输出（逐 token 打字机） | ✅ 2026-12-02：`stream_completion` 契约 + SSE 解析 + `TextDelta` 事件 + 打字机渲染（3.26） |
 | M8 | 上下文与审批（对齐 codex） | ✅ 2026-12-03/04：AGENTS.md 项目指令 + command_policy（allow/prompt/forbidden + 自检 + `--check-policy`）（3.27） |
 | M9 | sandbox（OS 级隔离） | ✅ 2026-12-07：bwrap 三档（read-only / workspace-write / danger-full-access）（3.28）；当前限制见第 7 节 |
-| M10 | 可扩展：skills + MCP | ✅ 2026-12-09：技能发现与加载（3.29）、MCP 客户端与工具接入（3.30–3.31）。现位于 `assembly/skills.py` 和 `tools/mcp/` |
+| M10 | 可扩展：skills + MCP | ✅ 2026-12-09：技能发现与加载（3.29）、MCP 客户端与工具接入（3.30–3.31）。现位于 `assembly/skill_discovery.py` 和 `tools/mcp/` |
 | M11 | 跨会话记忆 | ✅ 2026-12-11：读注入（`assembly/prompt.py`）+ `save_memory` 写落盘（`tools/builtin/memory.py`，`b7246ee`）。原「程序化接口」（exec --json / SDK）按 12-10 定调搁置 |
 | M12 | 会话管理 | ✅ delete / archive / unarchive / fork / `-l` 标题 / `--resume <ID>` 已落地（对齐 codex）；slash commands 扩充搁置（2026-12-14 定调不做，缺哪个加哪个）。多智能体协作列入学习专题 3.5 |
 

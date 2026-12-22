@@ -75,7 +75,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             console, session_store, action, session_id, assume_yes=cli_arguments.yes
         )
 
-    # 管理命令已返回，只有实际对话才需要加载项目指令和技能。
+    # 管理命令已返回，只有实际对话才需要加载项目指令。
     options = AgentOptions(
         root=root,
         base_prompt=build_base_prompt(root, cli_arguments.system),

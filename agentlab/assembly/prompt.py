@@ -1,9 +1,9 @@
-"""系统提示词的两种生命周期。项目指令和技能只加载一次，记忆每轮读取。"""
+"""系统提示词的两种生命周期。项目指令只加载一次，技能目录和记忆每轮刷新。"""
 
 from pathlib import Path
 
 from ..storage.memory_store import MEMORY_FILE_PATH_DISPLAY, load_memory
-from .skills import Skill, load_skills
+from .skill_discovery import Skill
 
 SYSTEM_PROMPT = """你是运行在用户本机终端里的 agent，工作区根目录是 __ROOT__。
 
@@ -58,37 +58,17 @@ def _load_project_instructions(root: Path) -> str:
 
 
 def _build_skills_section(skills: tuple[Skill, ...]) -> str:
-    """把技能清单拼成系统提示词的一段。空清单返回空串。
-
-    目录段统一列两级技能（名称 + 简介，供模型判断适用性）；项目级给正文路径
-    （按需 read_file），全局级把正文直接注入（home 沙箱读不到，见 load_skills）。
-    """
+    """目录给模型选择依据，正文只随匹配的工具调用返回。"""
     if not skills:
         return ""
-    project_skills = [skill for skill in skills if not skill.inject_body]
-    global_skills = [skill for skill in skills if skill.inject_body]
-    lines = [
-        "## 可用技能（skills）",
-        "",
-        "项目级技能在 .agentlab/skills/ 下，每个是一个目录、内含 SKILL.md。",
-        "先按名称和简介判断哪个技能适用；决定用哪个后，先 read_file 它的 SKILL.md "
-        "读完整指引，再照着做。",
-        "",
-    ]
-    for skill in project_skills:
-        catalog_entry = (
-            f"- {skill.name}：{skill.description}（正文在 {skill.markdown_path.as_posix()}）"
-        )
-        lines.append(catalog_entry)
-    for skill in global_skills:
-        lines.append(f"- {skill.name}：{skill.description}（全局技能，正文已附在下方）")
-    if global_skills:
-        lines.append("")
-        lines.append("## 全局技能正文（来自 ~/.agentlab/skills，已注入，不需要 read_file）")
-        for skill in global_skills:
-            lines.append(f"### {skill.name}")
-            lines.append(skill.inject_body)
-    return "\n".join(lines)
+    return "\n".join(
+        [
+            "## 可用技能",
+            "按任务与简介自动匹配。用户点名或任务匹配时，先调用 view_skill(name) 阅读指引；"
+            "按需用 reference 读取指引引用的 references/ 资料。无关技能不用加载。",
+            *(f"- {skill.name}：{skill.description}" for skill in skills),
+        ]
+    )
 
 
 def _build_memory_section() -> str:
@@ -109,16 +89,15 @@ def _build_memory_section() -> str:
 
 
 def build_base_prompt(root: Path, system: str | None = None) -> str:
-    """--system 仅覆盖通用规则，用户指令和技能仍然保留。"""
+    """--system 仅覆盖通用规则，项目指令仍然保留。"""
     sections = (
         system or render_system_prompt(root),
         _load_project_instructions(root),
-        _build_skills_section(load_skills(root)),
     )
     return "\n\n".join(section for section in sections if section)
 
 
-def build_system_prompt(base_prompt: str) -> str:
-    """每轮重新加载记忆，同一 REPL 里上轮的写入立即可见。"""
-    memory_section = _build_memory_section()
-    return f"{base_prompt}\n\n{memory_section}" if base_prompt else memory_section
+def build_system_prompt(base_prompt: str, skills: tuple[Skill, ...] = ()) -> str:
+    """每个任务使用与工具注册表一致的技能目录和最新记忆。"""
+    sections = (base_prompt, _build_skills_section(skills), _build_memory_section())
+    return "\n\n".join(section for section in sections if section)

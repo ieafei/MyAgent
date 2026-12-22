@@ -202,7 +202,8 @@ class ToolRegistry:
             )
 
         # 6) 截断：仍是正常结果，只是可能不完整；truncated 供 UI 标一句。
-        return _truncate_tool_result(result, self._max_chars, self._output_sink, name)
+        output_sink = self._output_sink if tool.archive_output else None
+        return _truncate_tool_result(result, self._max_chars, output_sink, name)
 
     def _validate_tool_arguments(
         self, name: str, tool_arguments: Mapping[str, object]
