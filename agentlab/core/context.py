@@ -1,22 +1,4 @@
-"""文件 9：上下文预算。
-
-`session.py` 按**条数**裁，解决的是"历史不会无限长"；这个文件按 **token** 裁，
-解决的是"这一发会不会撑爆窗口、撑爆了先牺牲谁"。
-
-三档手段，从轻到重：
-
-1. 超预算 → 先**压缩早期工具结果的内容**：`tool_call_id` 原样保留（配对不能断），
-   只把长文本换成一个短摘要；
-2. 还超 → 从最早的开始**成对丢弃**（`assistant(tool_calls)` 和它的 `tool` 消息一起走）；
-3. 永远保留：`system`（对话前提）和最近 `keep_recent` 条（当前任务现场）。
-
-为什么先压工具结果而不是先丢消息：一条 `read_file` 可以是三万字符，一条 `user`
-通常几十字。丢一条 tool 结果，模型会忘了自己查过什么，于是再查一遍；把内容压成
-"读过 X，原文 N 字符"，它至少知道自己查过。
-
-**这是闸门，不是账本**：没有 tokenizer，按 2 字符 ≈ 1 token 粗估（中文偏准、英文偏保守），
-误差三成以上很正常。它的职责是"别把 200k 窗口打爆"，不是精确计费。
-"""
+"""按消息预算划分交接范围。保留完整工具组，超长结果按需保留头尾。"""
 
 from __future__ import annotations
 
@@ -29,10 +11,10 @@ DEFAULT_BUDGET_TOKENS = 24_000
 """单次请求的输入预算。给输出和工具往返留出余量，24k 约等于 4.8 万字符。"""
 
 DEFAULT_KEEP_RECENT = 8
-"""最近这么多条消息不压缩、不丢弃：它们是当前任务的现场，压了模型就断片。"""
+"""本地裁剪时不删除最近这么多条消息。正文仍可能缩短。"""
 
 DEFAULT_TOOL_KEEP_CHARS = 300
-"""工具结果被压缩时，开头保留的字符数；超出部分换成"原文 N 字符"的说明。"""
+"""裁短工具结果时，尽量给每条保留的字符数（含提示语）。"""
 
 _PER_MESSAGE_OVERHEAD = 4
 """每条消息的结构开销（role、分隔符），粗估用。"""
@@ -205,6 +187,18 @@ def _plan_summary_window(
     return SummaryWindow(start, end, prompt)
 
 
+def _shorten_result(block: ToolResultBlock, limit: int) -> Message:
+    """按字符预算保留头尾，省略标记本身也占用预算。"""
+    marker = f"\n…[中间已省略，原文 {len(block.content)} 字符]…\n"
+    if limit <= len(marker):
+        content = "…" if limit > 0 else ""
+    else:
+        head = (limit - len(marker) + 1) // 2
+        tail = limit - len(marker) - head
+        content = block.content[:head] + marker + block.content[len(block.content) - tail :]
+    return Message.create_tool_message(replace(block, content=content))
+
+
 def compact_messages(
     messages: Sequence[Message],
     *,
@@ -212,65 +206,62 @@ def compact_messages(
     keep_recent: int = DEFAULT_KEEP_RECENT,
     tool_keep_chars: int = DEFAULT_TOOL_KEEP_CHARS,
 ) -> CompactionResult:
-    """把历史塞进 `max_tokens` 预算内。两级手段的语义不同：
-
-    - **压缩是无损的**：工具结果换成"开头 + 原文 N 字符"，消息还在、配对还在，
-      所以覆盖**全部**工具消息，包括最近几条——刚回填的超大结果同样压；
-    - **丢弃是破坏性的**：从最早的开始成对丢，但 system 和最近 `keep_recent` 条
-      是当前任务现场，永不牺牲。
-
-    不修改入参：返回的永远是新的 list（消息本身不可变，可以安全共享）。
-    实在塞不下就停在预算之上——和 `session.trim_messages()` 一样，宁可超，不做破坏性的裁剪。
-    """
+    """本地预算兜底。只改发给模型的副本，保留 system 和本轮用户原话。"""
     before_tokens = estimate_message_tokens(messages)
+    fitted = list(messages)
     if before_tokens <= max_tokens:
-        return CompactionResult(list(messages), before_tokens, before_tokens, 0, 0)
+        return CompactionResult(fitted, before_tokens, before_tokens, 0, 0)
 
-    fitted_messages = list(messages)
-    # system 永远在头上（对话前提）；压缩不设保护区，丢弃才护住最近现场。
-    first_history_index = 1 if fitted_messages and fitted_messages[0].role == "system" else 0
-
+    # 先缩短旧结果。同一批先处理大块，够用就停，避免把小结果也一起截掉。
+    group_start = 0
     squeezed = 0
-    for message_index in range(first_history_index, len(fitted_messages)):
-        compressed = _squeeze_tool_message(fitted_messages[message_index], tool_keep_chars)
-        if compressed is not None:
-            fitted_messages[message_index] = compressed
+    remaining_tokens = before_tokens
+    while group_start < len(fitted) and remaining_tokens > max_tokens:
+        group_end = group_start + get_message_group_size(fitted, group_start)
+        results = [
+            (index, block)
+            for index in range(group_start, group_end)
+            for block in fitted[index].get_tool_results()
+        ]
+        minimum = tool_keep_chars
+        if results and group_end == len(fitted):
+            # 单批并行结果过多时，均分剩余额度，避免每条保留 300 字符就已超预算。
+            available = sum(len(block.content) // 2 for _, block in results) - (
+                remaining_tokens - max_tokens
+            )
+            minimum = min(minimum, max(32, 2 * (available // len(results))))
+        for index, block in sorted(results, key=lambda item: len(item[1].content), reverse=True):
+            if remaining_tokens <= max_tokens:
+                break
+            limit = max(minimum, len(block.content) - 2 * (remaining_tokens - max_tokens))
+            if len(block.content) <= limit:
+                continue
+            shortened = _shorten_result(block, limit)
+            remaining_tokens -= estimate_message_tokens([fitted[index]]) - estimate_message_tokens(
+                [shortened]
+            )
+            fitted[index] = shortened
             squeezed += 1
+        group_start = group_end
 
+    # 仍超预算时，旧调用整组移除。不可丢弃的信息本身过大时允许超预算。
+    last_user_index = _get_last_user_index(fitted)
     dropped = 0
-    # 每次只从 head 删，并用"删完还剩多少"重新判断，而不是把边界跟着左移——
-    # 跟着移会在消息很少时把保留区一起吃掉，连 system 都保不住。
-    while (
-        estimate_message_tokens(fitted_messages) > max_tokens
-        and len(fitted_messages) - first_history_index > keep_recent
-    ):
-        span = get_message_group_size(fitted_messages, first_history_index)
-        if len(fitted_messages) - first_history_index - span < keep_recent:
+    group_start = 0
+    while remaining_tokens > max_tokens and group_start < len(fitted) - keep_recent:
+        if fitted[group_start].role == "system" or group_start == last_user_index:
+            group_start += 1
+            continue
+        group_end = group_start + get_message_group_size(fitted, group_start)
+        if group_end > len(fitted) - keep_recent:
             break
-        del fitted_messages[first_history_index : first_history_index + span]
-        dropped += span
+        remaining_tokens -= estimate_message_tokens(fitted[group_start:group_end])
+        dropped += group_end - group_start
+        if group_end <= last_user_index:
+            last_user_index -= group_end - group_start
+        del fitted[group_start:group_end]
 
-    return CompactionResult(
-        fitted_messages, before_tokens, estimate_message_tokens(fitted_messages), squeezed, dropped
-    )
-
-
-def _squeeze_tool_message(message: Message, keep_chars: int) -> Message | None:
-    """压缩一条 tool 消息里的工具结果；没有可压的就返回 None。"""
-    if message.role != "tool":
-        return None
-    blocks = tuple(_squeeze_block(block, keep_chars) for block in message.content)
-    if blocks == message.content:
-        return None
-    return replace(message, content=blocks)
-
-
-def _squeeze_block(block: ContentBlock, keep_chars: int) -> ContentBlock:
-    """把一个工具结果块截成"开头 + 原长度说明"。"""
-    if not isinstance(block, ToolResultBlock) or len(block.content) <= keep_chars:
-        return block
-    note = f"…[已压缩：原文 {len(block.content)} 字符]"
-    return replace(block, content=block.content[:keep_chars] + note)
+    return CompactionResult(fitted, before_tokens, remaining_tokens, squeezed, dropped)
 
 
 __all__ = [
