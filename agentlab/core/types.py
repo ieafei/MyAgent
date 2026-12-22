@@ -123,6 +123,8 @@ class Message:
 
     role: Role
     content: tuple[ContentBlock, ...] = ()
+    is_summary: bool = False
+    """仅供本地压缩与恢复识别交接摘要，不作为字段发给模型。"""
 
     # -- 构造器：覆盖 95% 的调用场景 --------------------------------------
 
@@ -253,7 +255,7 @@ class AgentResult:
     """一次 agent 任务的完整结果。
 
     `last_llm_text` 是最后一轮模型的自然语言回答（可能为空，比如它只调了工具就结束）；
-    `messages` 是完整轨迹，含所有 tool 结果，回放/排查都靠它；
+    `messages` 是入场历史与本轮原始轨迹，含本轮所有 tool 结果；
     `usage` 是**所有轮次之和**，而不是最后一轮——账要算全。
 
     放在 types.py 而不是 agent.py：它是纯数据，没有流程。存储层（`storage/run_usage.py`）
@@ -268,6 +270,8 @@ class AgentResult:
     model: str = ""
     reasoning: str | None = None
     """最后一轮模型的思考。中间各轮的思考在日志 [think] 里，这里只留收尾那条。"""
+    compacted_history: tuple[Message, ...] | None = None
+    """本轮采用摘要后供续聊的活动历史，含最终回答，不含动态 system。"""
 
 
 def get_message_group_size(messages: Sequence[Message], index: int) -> int:

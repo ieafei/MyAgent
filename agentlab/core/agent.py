@@ -5,7 +5,7 @@
 
 一轮循环只做四件事：
 
-1. 把当前完整对话和工具清单发给模型（`stream_completion`，逐字吐正文增量）；
+1. 按预算整理对话，带工具清单发给模型（`stream_completion`，逐字吐正文增量）；
 2. 看 `stop_reason` 决定下一步：只有 `tool_use` 才执行工具，其余一律收工；
 3. 把这一轮的调用交给注册表按读写顺序调度（`execute_tool_calls`）；
 4. 把结果按 `tool_call_id` 配成 `role=tool` 消息追加进对话，回到第 1 步。
@@ -19,8 +19,7 @@
 - **最后一步不再执行工具。** 步数用尽而模型还要工具，拒绝本批并抛
   `StepLimitError`——执行了却落不了盘，等于白干还到处查不到。
 
-循环不产出新数据，只产出"新的消息历史"——模型的每一次判断都基于它，
-所以 `AgentResult.messages` 是完整的轨迹，排查时看它比看日志更准。
+返回本轮原始轨迹。采用交接摘要时，另交给会话一份压缩后的活动历史。
 """
 
 from __future__ import annotations
@@ -30,9 +29,9 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
-from ..llm.base import LLMClient, ResponseFormatError
+from ..llm.base import LLMClient, LLMError, ResponseFormatError
 from ..tools.registry import ToolRegistry
-from .context import DEFAULT_BUDGET_TOKENS, compact_messages
+from .context import DEFAULT_BUDGET_TOKENS, compact_messages, estimate_message_tokens, plan_summary
 from .events import (
     AssistantReplied,
     Event,
@@ -47,6 +46,7 @@ from .types import (
     AgentResult,
     Completion,
     Message,
+    TextBlock,
     ToolCallBlock,
     ToolDefinition,
     ToolResultBlock,
@@ -60,6 +60,9 @@ _THINK_LIMIT = 300
 
 _TOOLS_LIMIT = 120
 """日志里工具名列表的截断长度。并行调 10 个工具也不会把一行撑爆。"""
+
+_MAX_SUMMARY_ATTEMPTS_PER_STEP = 3
+"""限制每次主模型请求前的额外调用。只有采用了更短的摘要才继续。"""
 
 
 class StepLimitError(RuntimeError):
@@ -99,15 +102,15 @@ class Agent:
     ) -> AgentResult:
         """跑一次任务。`history` 是之前几轮的消息，`None`/空表示从零开始。
 
-        每一轮发请求前都按 `max_context_tokens` 检查预算，超了先压缩工具结果、
-        再成对丢消息（见 `context.compact_messages`）——工具回填只会让消息变长，只在入口压一次
-        几轮之后就会打爆窗口。
+        每步请求前检查预算。历史可以滚动交接，本次请求裁掉的正文下次仍可用来做摘要。
 
         `on_event` 是过程中的**通知**（见 `events.py`）：不传就一点额外开销都没有，
         传了也不改变任何返回值——`AgentResult` 仍然是唯一的权威结果，事件只是让人
         在等待期间看得见进度。
         """
         messages = self._build_initial_messages(user_input, history)
+        # 入场历史可能已经压缩。本轮原始消息与包含新摘要的活动历史分别积累。
+        working_messages = list(messages)
         # 工具清单在整个任务期间不变，循环外取一次即可；
         # 每轮都调 get_tool_definitions() 会白白重建一遍 Schema。
         tool_definitions = self.tool_registry.get_tool_definitions()
@@ -116,10 +119,9 @@ class Agent:
         last_model = ""
 
         for step in range(1, self.max_steps + 1):
-            # 每轮发请求前检查预算：闸门从"进场一次"变"每轮都在"。
-            # 工具回填只会让消息变长，只在入口压一次，几轮之后就打爆窗口。
-            # compact_messages 幂等：压过的不再压，只有真的超预算时才动历史。
-            compaction = compact_messages(messages, max_tokens=self.max_context_tokens)
+            _emit_event(on_event, StepStarted(step=step))
+            total_usage += await self._summarize_history(working_messages)
+            compaction = compact_messages(working_messages, max_tokens=self.max_context_tokens)
             if compaction.has_changes:
                 log.info(
                     "[ctx] step=%d %d→%d tokens（压缩 %d 条工具结果，丢弃 %d 条消息）",
@@ -129,13 +131,9 @@ class Agent:
                     compaction.squeezed,
                     compaction.dropped,
                 )
-                messages = compaction.messages
-            # 发起模型请求前通知界面，本轮开始。
-            # 放在之后发，UI 就要等模型回来才知道"刚才在等"——等于没通知。
-            _emit_event(on_event, StepStarted(step=step))
             start_time = time.perf_counter()
             completion = await self._stream_completion(
-                messages, tool_definitions, on_event=on_event, step=step
+                compaction.messages, tool_definitions, on_event=on_event, step=step
             )
             elapsed_ms = int((time.perf_counter() - start_time) * 1000)
             total_usage = total_usage + completion.usage
@@ -191,6 +189,7 @@ class Agent:
                     ),
                 )
             messages.append(history_message)
+            working_messages.append(history_message)
 
             # 事件放在"已入历史"之后发：UI 看到的顺序必须和会话里记的顺序一致，
             # 将来用事件重放排查时才不会出现"屏幕上先有、历史里后到"。
@@ -210,9 +209,16 @@ class Agent:
             # 只有 tool_use 才执行工具。其余停止原因（end_turn / max_tokens /
             # refusal）一律收工：截断的 arguments 不完整，矛盾组合不可信。
             if completion.stop_reason != "tool_use":
+                # 只有采用了摘要才更新活动历史。本次请求的临时裁剪不会进入会话。
+                compacted_history = None
+                if working_messages != messages:
+                    compacted_history = tuple(
+                        message for message in working_messages if message.role != "system"
+                    )
                 return AgentResult(
                     last_llm_text=reply_text,
                     messages=tuple(messages),
+                    compacted_history=compacted_history,
                     usage=total_usage,
                     steps=step,
                     stop_reason=completion.stop_reason,
@@ -249,9 +255,47 @@ class Agent:
                         is_error=block.is_error,
                     ),
                 )
-            messages.extend(_tool_results_to_messages(tool_results))
+            tool_messages = _tool_results_to_messages(tool_results)
+            messages.extend(tool_messages)
+            working_messages.extend(tool_messages)
 
         raise StepLimitError(self.max_steps, messages[-1] if messages else None)
+
+    async def _summarize_history(self, working_messages: list[Message]) -> Usage:
+        """每次交接后重新检查预算。无法继续时，保留已采用的摘要并交给本地裁剪。"""
+        total_usage = Usage()
+        for _ in range(_MAX_SUMMARY_ATTEMPTS_PER_STEP):
+            # 替换区间会改变后续下标。重新规划也会在消息已放得下时及时停止。
+            window = plan_summary(working_messages, self.max_context_tokens)
+            if window is None:
+                break
+            try:
+                completion = await self.llm_client.complete(window.prompt)
+            except LLMError as error:
+                log.warning("[ctx] 摘要失败，使用本地裁剪：%s", error)
+                break
+
+            # 未采用的响应也已产生用量。
+            total_usage += completion.usage
+            text = completion.message.get_text().strip()
+            if (
+                completion.stop_reason != "end_turn"
+                or not text
+                or completion.message.get_tool_calls()
+            ):
+                break
+            summary = Message(
+                role="assistant",
+                content=(TextBlock("【历史交接摘要，仅作参考】\n" + text),),
+                is_summary=True,
+            )
+            previous_tokens = estimate_message_tokens(working_messages[window.start : window.end])
+            summary_tokens = estimate_message_tokens([summary])
+            if summary_tokens >= previous_tokens:
+                break
+            working_messages[window.start : window.end] = [summary]
+            log.info("[ctx] 交接摘要 %d→%d tokens", previous_tokens, summary_tokens)
+        return total_usage
 
     async def _stream_completion(
         self,

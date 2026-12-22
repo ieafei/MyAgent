@@ -287,22 +287,20 @@ def _run_session_turn(
         # 没拿到结果，说明上面某一支已经打印过原因；历史保持原样，这一轮到此为止。
         return
 
-    # 切出本轮新增的消息：最后一条 user 之后的部分。不能用长度切——`Agent.run` 入场
-    # 会把前缀压短，返回的 messages 比传进去的少几行。
+    # 从本轮 user 开始，跳过入场时添加的 system 和已经保存的对话。
     last_user_index = max(
         message_index
         for message_index, message in enumerate(result.messages)
         if message.role == "user"
     )
     turn_messages = result.messages[last_user_index:]
-    # 只追加原始消息，**不写回压缩结果**（4.14 R1）：压掉的是"这轮模型看到了什么"，
-    # 而会话要留的是"双方交换过什么"。下一次 run 的入口会重新按预算压一遍。
+    # 原始消息只追加一次。采用摘要时，后续对话从新的活动历史接着走。
     try:
-        session_store.save_session(session, *turn_messages)
+        session_store.save_session(
+            session, *turn_messages, compacted_history=result.compacted_history
+        )
     except OSError as error:
-        # store 的顺序是"先写盘、成功才更新内存"，所以失败时磁盘和内存都没有这一轮
-        # ——两边一致，只是这轮对话丢了。提示一句，别让用户以为历史接上了。
-        # 其他异常（编码、bug）交给上面的兜底分支。
+        # 多行追加可能只写入部分记录。保存成功前不切换内存中的活动历史。
         console.print(f"[red]历史落盘失败[/]：{error}")
     # 账在渲染之前就已经记完：渲染只是往终端打，而用量该记的是"这次运行花了多少"——
     # 即使终端是管道、`_render_run_summary` 中途断了（BrokenPipe），这笔账也已经成立。

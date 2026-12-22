@@ -19,8 +19,8 @@
     {"type":"message","ts":1764556800.12,
      "message":{"role":"user","blocks":[{"type":"text","text":"读一下 README"}]}}
 
-每行带 `type`，以后加 `approval` / `snapshot` 不用迁移老文件；本版遇到不认识的
-`type` 就跳过那一行（而不是拒绝整个文件）。
+原始消息始终追加。采用摘要时再写一行 `compaction`，完整记录新的活动历史。
+续聊使用最后一次有效压缩及其后的消息。原始轨迹只读取 `message` 行。
 
 三条踩过的坑，写死在实现里：
 
@@ -97,7 +97,7 @@ def _get_file_version(path: Path) -> tuple[int, int, int, int]:
 
 @dataclass(slots=True)
 class Session:
-    """一个会话的全部状态：我是哪一串消息。
+    """一个会话的活动消息，直接供下一轮推理使用。
 
     怎么持久化归 `SessionStore`，串行归调度方（CLI 单进程串行）。这里只有数据和两个
     原地操作，所以构造一个 `Session` 不需要磁盘、不需要事件循环，测试里能直接造。
@@ -117,11 +117,7 @@ class Session:
     """仅在内存中用于保存前核对；None 表示从未落盘的新会话。"""
 
     def append_messages(self, *messages: Message) -> None:
-        """追加一轮任务的**原始**消息。
-
-        只追加、不替换：`context.compact_messages()` 压过的形态是"发送时的视图"，不是历史
-        （4.14 R1）。替换式写入会把早期消息永久抹掉。
-        """
+        """未产生新摘要时，向活动历史追加本轮消息。"""
         self.messages.extend(messages)
         self.updated_at = time.time()
 
@@ -130,13 +126,19 @@ class Session:
 
         两条规则：
 
-        1. `system` 永远不丢（它在最前，是整场对话的前提）；
+        1. 保留开头的 system 和最近的交接摘要；
         2. 丢 `assistant(tool_calls)` 时，把它后面连续的 `tool` 消息一起丢——留一半
            就是非法历史，下一次请求直接 400。这条配对规则在 `get_message_group_size`（types.py）。
         """
         preserve = 1 if self.messages and self.messages[0].role == "system" else 0
+        latest_summary = next(
+            (message for message in reversed(self.messages) if message.is_summary), None
+        )
         dropped = 0
         while len(self.messages) > limit and len(self.messages) > preserve:
+            if self.messages[preserve] is latest_summary:
+                preserve += 1
+                continue
             span = get_message_group_size(self.messages, preserve)
             del self.messages[preserve : preserve + span]
             dropped += span
@@ -176,7 +178,13 @@ def _block_to_record(block: TextBlock | ToolCallBlock | ToolResultBlock) -> dict
 
 def _message_to_record(message: Message) -> dict[str, object]:
     """一条消息 → 它在文件里的样子（`blocks` 里是内容块的 record）。"""
-    return {"role": message.role, "blocks": [_block_to_record(block) for block in message.content]}
+    record: dict[str, object] = {
+        "role": message.role,
+        "blocks": [_block_to_record(block) for block in message.content],
+    }
+    if message.is_summary:
+        record["is_summary"] = True
+    return record
 
 
 def _record_to_block(block_record: object) -> TextBlock | ToolCallBlock | ToolResultBlock | None:
@@ -214,7 +222,9 @@ def _record_to_message(message_record: object) -> Message:
         for block_record in cast(list[object], message_record["blocks"])
     ]
     return Message(
-        role=cast(Role, role), content=tuple(block for block in blocks if block is not None)
+        role=cast(Role, role),
+        content=tuple(block for block in blocks if block is not None),
+        is_summary=message_record.get("is_summary") is True,
     )
 
 
@@ -306,7 +316,21 @@ class SessionStore:
         """只读指定的归档历史。归档区不能直接创建会话。"""
         return self._read_session(self.get_archived_session_path(session_id), session_id)
 
-    def save_session(self, session: Session, *messages: Message) -> None:
+    def get_session_transcript(self, session_id: str) -> list[Message]:
+        """查看未压缩的原始记录，不受续聊的消息条数限制。"""
+        session_path = self.find_session_path(session_id)
+        if session_path is None:
+            raise FileNotFoundError(f"会话不存在：{session_id}")
+        return self._read_session(
+            session_path, session_id, read_all_original_messages=True
+        ).messages
+
+    def save_session(
+        self,
+        session: Session,
+        *messages: Message,
+        compacted_history: tuple[Message, ...] | None = None,
+    ) -> None:
         """把这一批新消息追加进 `session.id` 的文件，**再**更新内存。
 
         写的是消息，不是 `Session` 对象本身：id 在文件名里，时间戳在每一行里，
@@ -322,10 +346,19 @@ class SessionStore:
         if not messages:
             return
         now = time.time()
-        records = [
+        records: list[dict[str, object]] = [
             {"type": "message", "ts": now, "message": _message_to_record(message)}
             for message in messages
         ]
+        # 同一个会话 ID，先追加原始消息，再发布新活动历史。末行损坏仍能回放原文。
+        if compacted_history:
+            records.append(
+                {
+                    "type": "compaction",
+                    "ts": now,
+                    "messages": [_message_to_record(message) for message in compacted_history],
+                }
+            )
         with self._lock_directory():
             active_path = self._find_active_path(session.id)
             if session.file_version is None:
@@ -336,7 +369,11 @@ class SessionStore:
                 raise OSError(f"会话 {session.id} 已变更或删除，请重新打开会话")
             append_lines(active_path, records)
             session.file_version = _get_file_version(active_path)
-        session.append_messages(*messages)
+        if compacted_history:
+            session.messages = list(compacted_history)
+            session.updated_at = now
+        else:
+            session.append_messages(*messages)
 
     def get_active_session_ids(self) -> list[str]:
         """现有**活动**会话 id，最近更新的排前面。
@@ -436,7 +473,9 @@ class SessionStore:
                     raise
             return self._read_session(target_path, new_session_id)
 
-    def _read_session(self, session_path: Path, session_id: str) -> Session:
+    def _read_session(
+        self, session_path: Path, session_id: str, *, read_all_original_messages: bool = False
+    ) -> Session:
         """逐行读回。坏行记 warning 跳过，不整体失败（截断的最后一行是常态）。
 
         `session_path` 由调用方给出：`open` 传活动区的、`open_archived` 传归档区的，
@@ -455,6 +494,17 @@ class SessionStore:
                 if not isinstance(record, dict):
                     raise ValueError(f"记录不是对象：{type(record).__name__}")
                 kind = record.get("type")
+                if kind == "compaction":
+                    if read_all_original_messages:
+                        continue
+                    active_records = record["messages"]
+                    if not isinstance(active_records, list) or not active_records:
+                        raise ValueError("压缩记录缺少活动消息")
+                    restored = [_record_to_message(item) for item in active_records]
+                    if not any(message.is_summary for message in restored):
+                        raise ValueError("压缩记录缺少交接摘要")
+                    messages = restored
+                    continue
                 if kind != "message":
                     raise ValueError(f"未知记录类型 {kind!r}")
                 message = _record_to_message(record["message"])
@@ -478,7 +528,7 @@ class SessionStore:
             preview=first_user_text,
             file_version=file_version,
         )
-        dropped = session.trim_messages(self._max_messages)
+        dropped = 0 if read_all_original_messages else session.trim_messages(self._max_messages)
         if invalid_record_count or dropped:
             log.info(
                 "[session] %s 读回 %d 条（跳过坏行 %d，裁掉 %d）",
