@@ -108,9 +108,9 @@ class Agent:
         传了也不改变任何返回值——`AgentResult` 仍然是唯一的权威结果，事件只是让人
         在等待期间看得见进度。
         """
-        messages = self._build_initial_messages(user_input, history)
+        run_messages = self._build_initial_messages(user_input, history)
         # 入场历史可能已经压缩。本轮原始消息与包含新摘要的活动历史分别积累。
-        working_messages = list(messages)
+        working_messages = list(run_messages)
         # 工具清单在整个任务期间不变，循环外取一次即可；
         # 每轮都调 get_tool_definitions() 会白白重建一遍 Schema。
         tool_definitions = self.tool_registry.get_tool_definitions()
@@ -121,19 +121,19 @@ class Agent:
         for step in range(1, self.max_steps + 1):
             _emit_event(on_event, StepStarted(step=step))
             total_usage += await self._summarize_history(working_messages)
-            compaction = compact_messages(working_messages, max_tokens=self.max_context_tokens)
-            if compaction.has_changes:
+            trim_result = compact_messages(working_messages, max_tokens=self.max_context_tokens)
+            if trim_result.has_changes:
                 log.info(
                     "[ctx] step=%d %d→%d tokens（压缩 %d 条工具结果，丢弃 %d 条消息）",
                     step,
-                    compaction.before_tokens,
-                    compaction.after_tokens,
-                    compaction.squeezed,
-                    compaction.dropped,
+                    trim_result.before_tokens,
+                    trim_result.after_tokens,
+                    trim_result.squeezed,
+                    trim_result.dropped,
                 )
             start_time = time.perf_counter()
             completion = await self._stream_completion(
-                compaction.messages, tool_definitions, on_event=on_event, step=step
+                trim_result.messages, tool_definitions, on_event=on_event, step=step
             )
             elapsed_ms = int((time.perf_counter() - start_time) * 1000)
             total_usage = total_usage + completion.usage
@@ -174,13 +174,13 @@ class Agent:
                 )
 
             reply_text = completion.message.get_text()
-            # 先入历史再判断：收工时 messages 里也带着最后一条 assistant，
+            # 先入历史再判断：收工时 run_messages 里也带着最后一条 assistant，
             # 否则轨迹缺尾巴，回放时看不出来模型最后说了什么。
             # 收工轮却带调用块（矛盾组合 / 截断）时，丢掉调用块只留文本——
             # assistant(tool_calls) 后面没有 tool 结果就是非法历史，下次请求直接 400。
-            history_message = completion.message
+            assistant_message = completion.message
             if tool_calls and completion.stop_reason != "tool_use":
-                history_message = replace(
+                assistant_message = replace(
                     completion.message,
                     content=tuple(
                         block
@@ -188,8 +188,8 @@ class Agent:
                         if not isinstance(block, ToolCallBlock)
                     ),
                 )
-            messages.append(history_message)
-            working_messages.append(history_message)
+            run_messages.append(assistant_message)
+            working_messages.append(assistant_message)
 
             # 事件放在"已入历史"之后发：UI 看到的顺序必须和会话里记的顺序一致，
             # 将来用事件重放排查时才不会出现"屏幕上先有、历史里后到"。
@@ -211,13 +211,13 @@ class Agent:
             if completion.stop_reason != "tool_use":
                 # 只有采用了摘要才更新活动历史。本次请求的临时裁剪不会进入会话。
                 compacted_history = None
-                if working_messages != messages:
+                if working_messages != run_messages:
                     compacted_history = tuple(
                         message for message in working_messages if message.role != "system"
                     )
                 return AgentResult(
                     last_llm_text=reply_text,
-                    messages=tuple(messages),
+                    messages=tuple(run_messages),
                     compacted_history=compacted_history,
                     usage=total_usage,
                     steps=step,
@@ -228,7 +228,7 @@ class Agent:
 
             # 已到最后一步：拒绝本批，保留已知用量。执行了却落不了盘，等于白干还查不到。
             if step == self.max_steps:
-                raise StepLimitError(self.max_steps, messages[-1] if messages else None)
+                raise StepLimitError(self.max_steps, run_messages[-1] if run_messages else None)
 
             # 先按模型给出的顺序展示整批调用计划。注册表负责决定哪些读取可以并行，
             # 整批结束后再按原顺序展示结果。
@@ -256,46 +256,46 @@ class Agent:
                     ),
                 )
             tool_messages = _tool_results_to_messages(tool_results)
-            messages.extend(tool_messages)
+            run_messages.extend(tool_messages)
             working_messages.extend(tool_messages)
 
-        raise StepLimitError(self.max_steps, messages[-1] if messages else None)
+        raise StepLimitError(self.max_steps, run_messages[-1] if run_messages else None)
 
     async def _summarize_history(self, working_messages: list[Message]) -> Usage:
         """每次交接后重新检查预算。无法继续时，保留已采用的摘要并交给本地裁剪。"""
-        total_usage = Usage()
+        summary_usage = Usage()
         for _ in range(_MAX_SUMMARY_ATTEMPTS_PER_STEP):
             # 替换区间会改变后续下标。重新规划也会在消息已放得下时及时停止。
             window = plan_summary(working_messages, self.max_context_tokens)
             if window is None:
                 break
             try:
-                completion = await self.llm_client.complete(window.prompt)
+                summary_response = await self.llm_client.complete(window.prompt)
             except LLMError as error:
                 log.warning("[ctx] 摘要失败，使用本地裁剪：%s", error)
                 break
 
             # 未采用的响应也已产生用量。
-            total_usage += completion.usage
-            text = completion.message.get_text().strip()
+            summary_usage += summary_response.usage
+            summary_text = summary_response.message.get_text().strip()
             if (
-                completion.stop_reason != "end_turn"
-                or not text
-                or completion.message.get_tool_calls()
+                summary_response.stop_reason != "end_turn"
+                or not summary_text
+                or summary_response.message.get_tool_calls()
             ):
                 break
-            summary = Message(
+            summary_message = Message(
                 role="assistant",
-                content=(TextBlock("【历史交接摘要，仅作参考】\n" + text),),
+                content=(TextBlock("【历史交接摘要，仅作参考】\n" + summary_text),),
                 is_summary=True,
             )
-            previous_tokens = estimate_message_tokens(working_messages[window.start : window.end])
-            summary_tokens = estimate_message_tokens([summary])
-            if summary_tokens >= previous_tokens:
+            window_tokens = estimate_message_tokens(working_messages[window.start : window.end])
+            summary_tokens = estimate_message_tokens([summary_message])
+            if summary_tokens >= window_tokens:
                 break
-            working_messages[window.start : window.end] = [summary]
-            log.info("[ctx] 交接摘要 %d→%d tokens", previous_tokens, summary_tokens)
-        return total_usage
+            working_messages[window.start : window.end] = [summary_message]
+            log.info("[ctx] 交接摘要 %d→%d tokens", window_tokens, summary_tokens)
+        return summary_usage
 
     async def _stream_completion(
         self,
@@ -329,16 +329,16 @@ class Agent:
         直接 append 会改到别人的状态。
         """
         messages = list(history)
-        # 历史里已经带 system 就不再插：续聊时 system 由第一轮定，之后忽略新的。
+        # 正常续聊时用本轮生成的 system。调用方已提供 system 时避免重复插入。
         if self.system_prompt and not any(message.role == "system" for message in messages):
             messages.insert(0, Message.create_system_message(self.system_prompt))
         messages.append(Message.create_user_message(user_input))
         return messages
 
 
-def _tool_results_to_messages(results: Sequence[ToolResultBlock]) -> tuple[Message, ...]:
+def _tool_results_to_messages(tool_results: Sequence[ToolResultBlock]) -> tuple[Message, ...]:
     """每个工具调用对应一条消息，按调用顺序一起加入历史。"""
-    return tuple(Message.create_tool_message(result) for result in results)
+    return tuple(Message.create_tool_message(tool_result) for tool_result in tool_results)
 
 
 def _emit_event(on_event: EventHandler | None, event: Event) -> None:

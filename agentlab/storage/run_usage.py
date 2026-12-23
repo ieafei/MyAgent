@@ -79,7 +79,7 @@ class AgentRunRecord:
 
 
 def _agent_result_to_record(
-    result: AgentResult,
+    agent_result: AgentResult,
     *,
     session_id: str,
     prompt: str,
@@ -93,11 +93,11 @@ def _agent_result_to_record(
     return AgentRunRecord(
         session_id=session_id,
         prompt=flatten_and_clip(prompt, PROMPT_LIMIT),
-        step_count=result.steps,
-        usage=result.usage,
+        step_count=agent_result.steps,
+        usage=agent_result.usage,
         elapsed_ms=elapsed_ms,
-        stop_reason=str(result.stop_reason),
-        model=result.model,
+        stop_reason=str(agent_result.stop_reason),
+        model=agent_result.model,
     )
 
 
@@ -134,21 +134,21 @@ def _error_to_record(
 # ---------------------------------------------------------------------------
 
 
-def _record_to_json_line(record: AgentRunRecord) -> dict[str, object]:
+def _record_to_json_line(run_record: AgentRunRecord) -> dict[str, object]:
     """一条记录 → 用量文件里的一行。"""
     return {
         "type": "run",
-        "started_at": record.started_at,
-        "session_id": record.session_id,
-        "prompt": record.prompt,
-        "step_count": record.step_count,
-        "stop_reason": record.stop_reason,
-        "success": record.success,
-        "model": record.model,
-        "input_tokens": record.usage.input_tokens,
-        "output_tokens": record.usage.output_tokens,
-        "cached_input_tokens": record.usage.cached_input_tokens,
-        "elapsed_ms": record.elapsed_ms,
+        "started_at": run_record.started_at,
+        "session_id": run_record.session_id,
+        "prompt": run_record.prompt,
+        "step_count": run_record.step_count,
+        "stop_reason": run_record.stop_reason,
+        "success": run_record.success,
+        "model": run_record.model,
+        "input_tokens": run_record.usage.input_tokens,
+        "output_tokens": run_record.usage.output_tokens,
+        "cached_input_tokens": run_record.usage.cached_input_tokens,
+        "elapsed_ms": run_record.elapsed_ms,
     }
 
 
@@ -214,18 +214,18 @@ class AgentRunSummary:
         return self.usage.cached_input_tokens / self.usage.input_tokens
 
 
-def _records_to_summary(records: Sequence[AgentRunRecord]) -> AgentRunSummary:
+def _records_to_summary(run_records: Sequence[AgentRunRecord]) -> AgentRunSummary:
     """把一组记录数成一份汇总。纯函数：不读盘、不抛异常，空列表也给得出结果。"""
     total_usage = Usage()
     step_count = failure_count = elapsed_ms = 0
-    for record in records:
-        if not record.success:
+    for run_record in run_records:
+        if not run_record.success:
             failure_count += 1
-        step_count += record.step_count
-        elapsed_ms += record.elapsed_ms
-        total_usage = total_usage + record.usage
+        step_count += run_record.step_count
+        elapsed_ms += run_record.elapsed_ms
+        total_usage = total_usage + run_record.usage
     return AgentRunSummary(
-        run_count=len(records),
+        run_count=len(run_records),
         failure_count=failure_count,
         step_count=step_count,
         usage=total_usage,
@@ -241,8 +241,8 @@ class AgentRunUsage:
     """
 
     def __init__(self, path: str | Path | None = None) -> None:
-        chosen = path or os.environ.get(PATH_ENV) or DEFAULT_PATH
-        self.path = Path(chosen).expanduser()
+        usage_file_path = path or os.environ.get(PATH_ENV) or DEFAULT_PATH
+        self.path = Path(usage_file_path).expanduser()
 
     def append_record(self, record: AgentRunRecord) -> None:
         """追加一条已经造好的记录。目录不存在就建；**写盘失败抛 `OSError`**。
@@ -309,20 +309,20 @@ class AgentRunUsage:
         坏行跳过而不是整体失败：和 `session.py` 同一条理由——进程被 kill 时最后一行
         大概率是半截 JSON，那是常态而不是异常。
         """
-        collected: list[AgentRunRecord] = []
-        for text_line in iter_lines(self.path):
+        matching_run_records: list[AgentRunRecord] = []
+        for json_line in iter_lines(self.path):
             try:
-                record = _json_line_to_record(json.loads(text_line))
+                run_record = _json_line_to_record(json.loads(json_line))
             except KeyError as error:
                 log.warning("[run_usage] 跳过旧格式行：缺少字段 %s", error)
                 continue
             except (ValueError, TypeError) as error:
                 log.warning("[run_usage] 跳过坏行：%s", error)
                 continue
-            if session_id is None or record.session_id == session_id:
-                collected.append(record)
-        collected.sort(key=lambda record: record.started_at, reverse=True)
-        return collected
+            if session_id is None or run_record.session_id == session_id:
+                matching_run_records.append(run_record)
+        matching_run_records.sort(key=lambda run_record: run_record.started_at, reverse=True)
+        return matching_run_records
 
 
 __all__ = ["DEFAULT_PATH", "AgentRunUsage", "AgentRunRecord", "AgentRunSummary"]

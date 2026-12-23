@@ -182,10 +182,10 @@ class Shell(Tool):
             )
 
         # 被信号杀死时 returncode 是负数（如 -9 = SIGKILL），照实告诉模型。
-        code = process.returncode if process.returncode is not None else -1
+        exit_code = process.returncode if process.returncode is not None else -1
         stdout = stdout_bytes.decode("utf-8", errors="replace")
         stderr = stderr_bytes.decode("utf-8", errors="replace")
-        return _format_command_result(code, stdout, stderr, self._output_sink, self.name)
+        return _format_command_result(exit_code, stdout, stderr, self._output_sink, self.name)
 
 
 async def _terminate_process(process: asyncio.subprocess.Process) -> None:
@@ -205,36 +205,40 @@ async def _terminate_process(process: asyncio.subprocess.Process) -> None:
 
 
 def _format_command_result(
-    code: int,
+    exit_code: int,
     stdout: str,
     stderr: str,
     output_sink: OutputSink | None,
     label: str,
 ) -> ToolResult:
     """把退出码与两路输出拼成一段给模型看的文本。"""
-    if code < 0:
-        head = f"exit_code={code}（被信号 {-code} 终止）"
+    if exit_code < 0:
+        exit_status = f"exit_code={exit_code}（被信号 {-exit_code} 终止）"
     else:
-        head = f"exit_code={code}"
+        exit_status = f"exit_code={exit_code}"
 
-    body = stdout
+    combined_output = stdout
     if stderr:
         # 分开标记而不是交错输出：模型要能分清"正常输出"和"报错"，
         # 混合进同一个管道往往分不清哪句是诊断信息。
-        if body and not body.endswith("\n"):
-            body += "\n"
-        body += "[stderr]\n" + stderr
-    if not body.strip():
-        body = "（无输出）"
+        if combined_output and not combined_output.endswith("\n"):
+            combined_output += "\n"
+        combined_output += "[stderr]\n" + stderr
+    if not combined_output.strip():
+        combined_output = "（无输出）"
 
     # head_ratio 给 0.3：命令报错的结论通常在最后几行，多留尾巴。
-    text, truncated = truncate_output(
-        body, SHELL_MAX_OUTPUT_CHARS, head_ratio=0.3, output_sink=output_sink, label=label
+    displayed_output, truncated = truncate_output(
+        combined_output,
+        SHELL_MAX_OUTPUT_CHARS,
+        head_ratio=0.3,
+        output_sink=output_sink,
+        label=label,
     )
-    content = f"{head}\n{text}"
+    content = f"{exit_status}\n{displayed_output}"
     if truncated:
-        content += f"\n[输出已截断：中间省略，原文 {len(body)} 字符]"
-    return ToolResult(content=content, is_error=code != 0, truncated=truncated)
+        content += f"\n[输出已截断：中间省略，原文 {len(combined_output)} 字符]"
+    return ToolResult(content=content, is_error=exit_code != 0, truncated=truncated)
 
 
 def _get_command_argument(tool_arguments: Mapping[str, object]) -> str:

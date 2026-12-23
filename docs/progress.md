@@ -104,7 +104,7 @@ if compaction.has_changes:
 旧评审第 156 行  ### 5.3 Multi agent
 ```
 
-这里有两个边界。第一，[请求适配器](../agentlab/llm/openai_compat.py#L461)把 `tools` 与 `messages` 分开发送，当前预算只粗估后者。第二，实验测的是证据有没有进入请求，无法据此判断真实模型会主动选哪个工具或能否答对。
+这里有两个边界。第一，[请求适配器](../agentlab/llm/openai_compat.py#L467)把 `tools` 与 `messages` 分开发送，当前预算只粗估后者。第二，实验测的是证据有没有进入请求，无法据此判断真实模型会主动选哪个工具或能否答对。
 
 #### 换一道题
 
@@ -217,7 +217,7 @@ Hermes `91dbbc20` 的 [compress()](https://github.com/NousResearch/hermes-agent/
 
 > 恢复会话后，模型仍知道我偏好中文。能据此证明长期记忆生效了吗？
 
-MyAgent 有两条路径把旧信息带进下一次请求。[终端会话](../agentlab/cli/repl.py#L291)追加本轮用户消息、工具调用、工具结果和回答，续聊时传回历史。[系统提示词](../agentlab/assembly/prompt.py#L121)在每次用户提交任务时重建，从用户目录的 `~/.agentlab/memories/MEMORY.md` 读取偏好。两路信息经 [Agent._build_initial_messages()](../agentlab/core/agent.py#L279) 合并，之后仍受上下文预算约束。
+MyAgent 有两条路径把旧信息带进下一次请求。[终端会话](../agentlab/cli/repl.py#L291)追加本轮用户消息、工具调用、工具结果和回答，续聊时传回历史。[系统提示词](../agentlab/assembly/prompt.py#L121)在每次用户提交任务时重建，从用户目录的 `~/.agentlab/memories/MEMORY.md` 读取偏好。两路信息经 [Agent._build_initial_messages()](../agentlab/core/agent.py#L323) 合并，之后仍受上下文预算约束。
 
 #### 实验一 · 追踪信息来自哪条消息
 
@@ -364,7 +364,7 @@ MyAgent 按[设计 §4.14](goal-and-design.md#414-进程会话与任务)在同�
 | 续聊首个请求，预算 1,000 | 1,861 | 不能 |
 | 续聊首个请求，预算 4,000 | 5,627 | 能 |
 
-[Agent.run()](../agentlab/core/agent.py#L109) 用 `messages` 记录入场历史和本轮轨迹，用 `working_messages` 更新活动历史。这里只有一组新调用，没有旧历史可摘要。[compact_messages()](../agentlab/core/context.py#L202) 在新列表中替换工具消息，只有 `compaction.messages` 传入主模型。历史保留了工具交给主循环的内容，续聊时能看到多少仍取决于新请求的预算。排查模型是否看过某条证据，要核对当次请求体。
+[Agent.run()](../agentlab/core/agent.py#L111) 用 `run_messages` 记录入场历史和本轮轨迹，用 `working_messages` 更新活动历史。这里只有一组新调用，没有旧历史可摘要。[compact_messages()](../agentlab/core/context.py#L219) 在新列表中替换工具消息，只有 `trim_result.messages` 传入主模型。历史保留了工具交给主循环的内容，续聊时能看到多少仍取决于新请求的预算。排查模型是否看过某条证据，要核对当次请求体。
 
 ##### 超预算时哪些证据还在
 
@@ -391,7 +391,7 @@ MyAgent 按[设计 §4.14](goal-and-design.md#414-进程会话与任务)在同�
 | 1,000 | 1,429 | 274、574 | `[2, 6)`，选 A 和 B | 949 |
 | 4,000 | 2,429 | 1,274、574 | `None`，无需压缩 | 无请求 |
 
-四次均直接调用 [plan_summary()](../agentlab/core/context.py#L121)，核对了计划中的提示词和原消息未变。选择时只判断能否整组放入，不判断哪份日志更重要。被跳过的 A 仍在活动历史中，后续本地裁剪仍可能缩短本次请求中的 A。
+四次均直接调用 [plan_summary()](../agentlab/core/context.py#L123)，核对了计划中的提示词和原消息未变。选择时只判断能否整组放入，不判断哪份日志更重要。被跳过的 A 仍在活动历史中，后续本地裁剪仍可能缩短本次请求中的 A。
 
 ##### 第 2 课补充 · 两段都能压缩时（2026-12-22）
 
@@ -414,7 +414,7 @@ MyAgent 按[设计 §4.14](goal-and-design.md#414-进程会话与任务)在同�
 
 ##### 第 4 课 · 本地裁剪后，模型还能看到哪些证据（2026-12-23）
 
-离线构造同一批四条 `read_file` 结果，B 的中间有错误码 E7，末尾有批次 B42。只有这一组新调用，[plan_summary()](../agentlab/core/context.py#L121) 没有可用区间。运行 [compact_messages()](../agentlab/core/context.py#L202)，再检查[序列化后的消息](../agentlab/llm/openai_compat.py#L87)。下表均为本地消息估算，未调用模型。
+离线构造同一批四条 `read_file` 结果，B 的中间有错误码 E7，末尾有批次 B42。只有这一组新调用，[plan_summary()](../agentlab/core/context.py#L123) 没有可用区间。运行 [compact_messages()](../agentlab/core/context.py#L219)，再检查[序列化后的消息](../agentlab/llm/openai_compat.py#L87)。下表均为本地消息估算，未调用模型。
 
 | 预算 | 裁剪后估算 | A、B、C、D 正文字符数（含省略标记） | B 中仍可见的证据 |
 |---:|---:|---|---|
@@ -435,7 +435,7 @@ MyAgent 按[设计 §4.14](goal-and-design.md#414-进程会话与任务)在同�
 
 标题在第 141 行，回答需要第 143 和 145 行。固定一次检索是为了单独观察返回范围，日常任务也可以先定位再用 `read_file` 补读。Hermes 的 [_hydrate_hit()](../reference/hermes-agent/tools/session_search_tool.py#L518) 根据命中的消息 ID 读取附近的对话，完整模式下返回周边消息。这里用文档的标题确定上下文边界。
 
-[Grep](../agentlab/tools/builtin/fs.py#L404) 新增可选参数 `result_unit`。下面的参数去掉最后一项即可复现默认行为。
+[Grep](../agentlab/tools/builtin/fs.py#L406) 新增可选参数 `result_unit`。下面的参数去掉最后一项即可复现默认行为。
 
 ```json
 {"path":"docs/goal-and-design.md","pattern":"工具输出与存档","result_unit":"section"}
@@ -448,7 +448,7 @@ MyAgent 按[设计 §4.14](goal-and-design.md#414-进程会话与任务)在同�
 | 改前及改后默认 `line` | 53 | 只有第 141 行标题，两问均缺依据。 |
 | 改后 `section` | 352 | 第 141–146 行。第 143 行给出超过 24,000 字符时保留头尾，第 145 行说明只跳过工作区额外存档，正文仍返回模型并进入会话历史。 |
 
-[_get_markdown_sections()](../agentlab/tools/builtin/fs.py#L382) 遇到下一个任意级别的 `#` 标题就换块，跳过围栏代码内的伪标题。[_search_files()](../agentlab/tools/builtin/fs.py#L512) 逐行匹配，同一块只返回一次，附文件和起止行号。另测了前言、末节、代码注释、重复命中、结果上限和参数校验。小节过长仍受工具输出上限和请求预算影响。
+[_get_markdown_sections()](../agentlab/tools/builtin/fs.py#L384) 遇到下一个任意级别的 `#` 标题就换块，跳过围栏代码内的伪标题。[_search_files()](../agentlab/tools/builtin/fs.py#L514) 逐行匹配，同一块只返回一次，附文件和起止行号。另测了前言、末节、代码注释、重复命中、结果上限和参数校验。小节过长仍受工具输出上限和请求预算影响。
 
 #### 真实模型对照（2026-12-23）
 
@@ -471,7 +471,7 @@ MyAgent 按[设计 §4.14](goal-and-design.md#414-进程会话与任务)在同�
 
 **Top-K** 指按优先级取前 K 条，这里 K 就是 `max_matches`。在完整设计文档中，[第 5 行](goal-and-design.md#L5)提到工具调度，[第 27 行](goal-and-design.md#L27)说明读写验收，只有[第 117 行](goal-and-design.md#L117)给出并行上限和完整等待顺序。旧版一收到第 K 个命中就返回，K 为 1 时根本没检查第 115 行的标题。
 
-Hermes 的 [SQLite 全文检索](../reference/hermes-agent/persistence/sqlite/conversation/_store/search.py#L793)默认按相关度排序。[_discover()](../reference/hermes-agent/tools/session_search_tool.py#L590) 还会降低部分来源的优先级，保留组内顺序。MyAgent 用文档结构做一次简单排序。在 [Grep._search_files()](../agentlab/tools/builtin/fs.py#L512) 中，标题命中优先，只有正文命中的小节暂存备用。两组内部都按文件和原文顺序排列。标题凑够 K 条即可返回，否则扫描结束后用正文补足。两组各最多保留 K 条，代价是标题不足时要继续扫描后面的候选文件。
+Hermes 的 [SQLite 全文检索](../reference/hermes-agent/persistence/sqlite/conversation/_store/search.py#L793)默认按相关度排序。[_discover()](../reference/hermes-agent/tools/session_search_tool.py#L590) 还会降低部分来源的优先级，保留组内顺序。MyAgent 用文档结构做一次简单排序。在 [Grep._search_files()](../agentlab/tools/builtin/fs.py#L514) 中，标题命中优先，只有正文命中的小节暂存备用。两组内部都按文件和原文顺序排列。标题凑够 K 条即可返回，否则扫描结束后用正文补足。两组各最多保留 K 条，代价是标题不足时要继续扫描后面的候选文件。
 
 | K | 改前返回的小节起始行 | 改后返回的小节起始行 |
 |---:|---|---|
@@ -494,7 +494,7 @@ Hermes 的 [SQLite 全文检索](../reference/hermes-agent/persistence/sqlite/co
 
 沿用 3.2.2 的“工具调度”题和四个检索参数。并行上限、写入等待、后续读取等待三条规则都在[设计文档第 117 行](goal-and-design.md#L117)，第 116、118 行为空。上一课模型答对了规则，却将最后一句标为第 118 行。
 
-参考 Hermes 读取文件时的 [_number_lines()](../reference/hermes-agent/tools/builtin/files/operations.py#L756)，MyAgent 在 [Grep._search_files()](../agentlab/tools/builtin/fs.py#L522) 选定候选后，按原始起始行号给标题、空行和正文加上 `行号|原文` 前缀。匹配只看原文。小节范围仍用于定位，引用具体事实时可以直接使用对应行号。
+参考 Hermes 读取文件时的 [_number_lines()](../reference/hermes-agent/tools/builtin/files/operations.py#L756)，MyAgent 在 [Grep._search_files()](../agentlab/tools/builtin/fs.py#L526) 选定候选后，按原始起始行号给标题、空行和正文加上 `行号|原文` 前缀。匹配只看原文。小节范围仍用于定位，引用具体事实时可以直接使用对应行号。
 
 ```text
 docs/goal-and-design.md:115-118:
@@ -512,7 +512,7 @@ docs/goal-and-design.md:115-118:
 | 逐行编号，提示留在末尾 | 215 字符 | 每次均为 117/117/117 | 9/9 |
 | 逐行编号，提示移至开头 | 230 字符 | 每次均为 117/117/117 | 9/9 |
 
-每次按三个所问事实分别计分，整段共用一处准确引用也算覆盖。重复引用同一事实只计一次。中间版第 2 次回答还把“已到上限 1 条”这一工具提示误引成第 118 行。于是 [Grep.run()](../agentlab/tools/builtin/fs.py#L461) 将条数提示和格式说明放在文件路径之前。最终版三次未见额外错引。这里只检验了一道题，不能据此保证其他资料的引用准确率。
+每次按三个所问事实分别计分，整段共用一处准确引用也算覆盖。重复引用同一事实只计一次。中间版第 2 次回答还把“已到上限 1 条”这一工具提示误引成第 118 行。于是 [Grep.run()](../agentlab/tools/builtin/fs.py#L464) 将条数提示和格式说明放在文件路径之前。最终版三次未见额外错引。这里只检验了一道题，不能据此保证其他资料的引用准确率。
 
 逐行核对 `docs/` 三份文档，编号与原文一致。另测空行、文件末尾换行、缩进和表格。最初的 21 组对照中，小节范围与顺序、普通逐行搜索结果均未变化。答疑后，普通模式也把上限提示移到首行。另做 8 组序列化对照，只有普通模式达到上限时的提示位置改变。逐行编号会占用额外上下文，长结果仍受现有裁剪规则约束。
 

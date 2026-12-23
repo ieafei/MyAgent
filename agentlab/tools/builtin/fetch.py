@@ -138,7 +138,7 @@ class Fetch(Tool):
                 event_hooks={"request": [_reject_internal_hop]},
             ) as http_client:
                 async with http_client.stream("GET", url) as response:
-                    body, cut = await _read_limited_body(response)
+                    body_bytes, body_limit_reached = await _read_limited_body(response)
                     status = response.status_code
                     content_type = response.headers.get("content-type", "")
                     charset = response.charset_encoding or "utf-8"
@@ -156,36 +156,38 @@ class Fetch(Tool):
                 f"请求失败：{url}（{type(caught_error).__name__}: {caught_error}）"
             )
 
-        head = _format_header(status, content_type, len(body), cut, final_url, url)
+        response_header = _format_header(
+            status, content_type, len(body_bytes), body_limit_reached, final_url, url
+        )
 
         if not _is_text_content_type(content_type):
             return ToolResult.fail(
-                f"{head}\n这是二进制内容，fetch 只回文本正文。"
+                f"{response_header}\n这是二进制内容，fetch 只回文本正文。"
                 "要把文件存下来，请用 shell（例如 curl -o 文件名 URL）。"
             )
 
-        text = _decode_body(body, charset)
-        if not text.strip():
+        decoded_body = _decode_body(body_bytes, charset)
+        if not decoded_body.strip():
             return ToolResult(
-                content=f"{head}\n（响应正文为空）",
+                content=f"{response_header}\n（响应正文为空）",
                 is_error=status >= 400,
             )
 
         # 网页的结论通常在开头（标题、摘要），头多留一点比尾巴值钱。
-        truncated_text, truncated = truncate_output(
-            text,
+        displayed_body, output_truncated = truncate_output(
+            decoded_body,
             FETCH_MAX_OUTPUT_CHARS,
             head_ratio=0.6,
             output_sink=self._output_sink,
             label=self.name,
         )
-        content = f"{head}\n----\n{truncated_text}"
-        if truncated:
+        content = f"{response_header}\n----\n{displayed_body}"
+        if output_truncated:
             content += (
                 f"\n\n[正文已截断：只保留头尾共 {FETCH_MAX_OUTPUT_CHARS} 字符。"
                 "需要更多内容请用 shell 的 curl 把原文存到工作区再 read_file。]"
             )
-        return ToolResult(content=content, is_error=status >= 400, truncated=truncated)
+        return ToolResult(content=content, is_error=status >= 400, truncated=output_truncated)
 
 
 async def _read_limited_body(response: httpx.Response) -> tuple[bytes, bool]:
@@ -195,22 +197,22 @@ async def _read_limited_body(response: httpx.Response) -> tuple[bytes, bool]:
     而不是线路上压过的量。逐块累计，超出的那一段只取需要的前缀——不整段缓存再切。
     """
     chunks: list[bytes] = []
-    total = 0
+    bytes_read = 0
     async for chunk in response.aiter_bytes():
-        room = MAX_BODY_BYTES - total
-        if len(chunk) > room:
-            chunks.append(chunk[:room])
+        remaining_bytes = MAX_BODY_BYTES - bytes_read
+        if len(chunk) > remaining_bytes:
+            chunks.append(chunk[:remaining_bytes])
             return b"".join(chunks), True
         chunks.append(chunk)
-        total += len(chunk)
+        bytes_read += len(chunk)
     return b"".join(chunks), False
 
 
 def _format_header(
     status: int,
     content_type: str,
-    size: int,
-    cut: bool,
+    body_size_bytes: int,
+    body_limit_reached: bool,
     final_url: str,
     requested_url: str,
 ) -> str:
@@ -219,9 +221,11 @@ def _format_header(
     重定向只在真的跳转时单独列一行：`final_url` 与请求地址不同，模型才知道自己看的
     是跳转后的页面（很多短链、登录墙都靠这个）。
     """
-    kind = content_type.split(";", 1)[0].strip() or "未知类型"
-    size_text = f"超过 {MAX_BODY_BYTES} 字节，已截断" if cut else f"{size} 字节"
-    status_line = f"status={status} · {kind} · {size_text}"
+    media_type = content_type.split(";", 1)[0].strip() or "未知类型"
+    size_text = (
+        f"超过 {MAX_BODY_BYTES} 字节，已截断" if body_limit_reached else f"{body_size_bytes} 字节"
+    )
+    status_line = f"status={status} · {media_type} · {size_text}"
     if final_url != requested_url:
         return f"{status_line}\nurl：{final_url}"
     return status_line
@@ -233,14 +237,14 @@ def _is_text_content_type(content_type: str) -> bool:
     缺 content-type 时按文本处理：`errors="replace"` 兜底，最坏是几个乱码字符，
     比直接说"我判断不了"更有用。
     """
-    kind = content_type.split(";", 1)[0].strip().lower()
-    if not kind:
+    media_type = content_type.split(";", 1)[0].strip().lower()
+    if not media_type:
         return True
-    if kind.startswith("text/"):
+    if media_type.startswith("text/"):
         return True
-    if kind.endswith(_TEXTUAL_SUFFIXES):
+    if media_type.endswith(_TEXTUAL_SUFFIXES):
         return True
-    return kind in _TEXTUAL_TYPES
+    return media_type in _TEXTUAL_TYPES
 
 
 def _decode_body(body: bytes, charset: str) -> str:

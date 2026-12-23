@@ -123,7 +123,7 @@
 3. **禁止缩写命名**（变量、参数、函数、字段都一样）：`run`、`line`、`fh`、`raw`、`res`
    这类不许出现。`_run_to_line` 已被点名删掉——"`run` 是什么意思？`line` 又是什么意思？"
    单位后缀（`_ms`）和行业通用词（`id`、`url`、`http`）不算缩写。
-   **变量名同样如此，宁长勿短**：`output = OutputArchive(...)` 要写成
+   **变量名要说清对象，去掉上下文已说明的修饰词。** `output = OutputArchive(...)` 要写成
    `output_archive`（是 `OutputArchive` 实例）或参数写成 `output_sink`
    （类型是 `OutputSink`）；`registry` 写成 `tool_registry`；`fh` 写成
    `file_handle`；`out`/`err` 是字节就写 `stdout_bytes`/`stderr_bytes`。
@@ -152,6 +152,12 @@
    角色**：`_pending`（光秃秃，不知道是什么）→ `_pending_requests`（request_id →
    在途请求的映射）；`request_method` → `method_name`（它指调 server 的哪个 JSON-RPC
    方法，不修饰"请求"）。
+9. **同一个概念沿调用链用同一个名字。** 本轮新增消息用 `new_messages`，写入会话文件的
+   记录用 `session_records`。单条摘要用 `summary_message`，摘要与保留对话组成的
+   完整历史用 `compacted_history`，只供模型当次使用的裁剪副本用 `trimmed_messages`。
+   增加前缀前先确认它能区分哪两个值，函数名和调用处已说明的动作无需再写进变量名。
+   预算标明 `tokens`、`chars` 或 `bytes`，行号和列表下标分别用 `line_number` 和
+   `line_index`。检查重命名时沿着写入和读取两端核对，保留外部字段名。
 
 ---
 

@@ -44,7 +44,7 @@ def _load_project_instructions(root: Path) -> str:
     顺序即优先级：后读的排在后面，system prompt 里后文压前文——项目比全局更具体。
     三个都没有就返回空串，调用方不用判 None。
     """
-    parts: list[str] = []
+    instruction_sections: list[str] = []
     for path in (
         Path.home() / ".agentlab" / "AGENTS.md",
         root / "AGENTS.md",
@@ -53,8 +53,8 @@ def _load_project_instructions(root: Path) -> str:
         if path.is_file():
             content = path.read_text(encoding="utf-8", errors="replace").strip()
             if content:
-                parts.append(content)
-    return "\n\n".join(parts)
+                instruction_sections.append(content)
+    return "\n\n".join(instruction_sections)
 
 
 def _build_skills_section(skills: tuple[Skill, ...]) -> str:
@@ -73,19 +73,21 @@ def _build_skills_section(skills: tuple[Skill, ...]) -> str:
 
 def _build_memory_section() -> str:
     """空记忆也保留使用说明，让模型知道如何保存第一条。"""
-    content = load_memory()
-    lines = [
+    saved_memory = load_memory()
+    memory_prompt_lines = [
         "## 跨会话记忆（memory）",
         "",
         "以下是你过去积累的记忆（用户偏好、经验教训），跨会话、跨项目生效。",
         "对话中了解到值得长期记住的事，用 save_memory 工具更新（合并已有条目、保持紧凑）。",
         "",
     ]
-    if content:
-        lines.append(content)
+    if saved_memory:
+        memory_prompt_lines.append(saved_memory)
     else:
-        lines.append(f"当前没有已存记忆（文件 {MEMORY_FILE_PATH_DISPLAY} 还不存在或为空）。")
-    return "\n".join(lines)
+        memory_prompt_lines.append(
+            f"当前没有已存记忆（文件 {MEMORY_FILE_PATH_DISPLAY} 还不存在或为空）。"
+        )
+    return "\n".join(memory_prompt_lines)
 
 
 def build_base_prompt(root: Path, system: str | None = None) -> str:

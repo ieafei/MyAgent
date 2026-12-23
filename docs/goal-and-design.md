@@ -124,9 +124,9 @@ cli/repl.py → storage/          追加本轮会话消息，记录用量
 
 [Agent.run()](../agentlab/core/agent.py) 每步从活动历史整理请求，默认预算为 24,000 token，只粗估消息。对照 Hermes Agent `91dbbc20` 的 [压缩区间](../reference/hermes-agent/agent/context_compressor_window.py#L186)、[近期消息预算](../reference/hermes-agent/agent/context_compressor_tail.py#L26)和[分项交接](../reference/hermes-agent/agent/context_compressor.py#L3579)，MyAgent 采用以下简化规则。
 
-1. **选择区间**。[plan_summary()](../agentlab/core/context.py#L121) 只在超预算时工作。保留 system、首次压缩时的开场任务、本轮用户原话和最新一组消息。从末尾按调用组保留约一半预算的近期消息，目标上限 10,000 token，最新组单独超限也不拆。先尝试交接旧对话，再考虑本轮较早的工具组。
+1. **选择区间**。[plan_summary()](../agentlab/core/context.py#L123) 只在超预算时工作。保留 system、首次压缩时的开场任务、本轮用户原话和最新一组消息。从末尾按调用组保留约一半预算的近期消息，目标上限 10,000 token，最新组单独超限也不拆。先尝试交接旧对话，再考虑本轮较早的工具组。
 2. **生成交接**。在摘要请求的预算内选连续区间，原文放不下的组可以跳过，不能把跳过的组覆盖掉。每次无工具请求合并区间内已有摘要与新增证据，记录约束、证据来源、进度和不确定项。仅当正常结束、正文非空、无工具调用且更短时替换该区间。每次替换后重新计算预算和区间，满足预算、无可用区间、请求失败或结果未采用时停止。参考 Hermes 的 [max_attempts](../reference/hermes-agent/agent/agent_init.py#L1321)，MyAgent 在每次主模型请求前最多尝试 3 次。已有摘要本身的长度不计入新增内容门槛。每次返回的已知用量均计入总量。
-3. **裁剪本次请求**。[compact_messages()](../agentlab/core/context.py#L202) 在独立列表里按需缩短工具结果，保留头尾，仍超预算时整组移除旧消息。保护 system、本轮用户原话及最近 8 条消息不被整条移除。保护区过大仍可能超预算。临时裁剪不写回会话。
+3. **裁剪本次请求**。[compact_messages()](../agentlab/core/context.py#L219) 在独立列表里按需缩短工具结果，保留头尾，仍超预算时整组移除旧消息。保护 system、本轮用户原话及最近 8 条消息不被整条移除。保护区过大仍可能超预算。临时裁剪不写回会话。
 
 Hermes 可以在规划阶段预裁工具，再用 `summary_view()` 还原摘要区间的工具原文。MyAgent 直接在活动消息上划分区间，摘要完成后才裁剪请求。摘要可能遗漏细节，原始记录的读取方式见 §4.14。
 
@@ -159,8 +159,8 @@ Hermes 可以在规划阶段预裁工具，再用 `summary_view()` 还原摘要�
 对照 Hermes 默认的 [in_place](../reference/hermes-agent/hermes_cli/config_defaults.py#L666) 路径和 [archive_and_compact()](../reference/hermes-agent/persistence/sqlite/conversation/_store/messages.py#L862)。同一会话 ID 下保留可查的原始消息，后续推理接着压缩后的活动历史继续。Hermes 用 SQLite 事务更新活动标记，MyAgent 复用现有的目录锁、版本检查和追加式 JSONL。
 
 - [CLI](../agentlab/cli/repl.py#L291) 从 `AgentResult.messages` 的最后一条 user 开始，追加本轮原始 `message` 行。此前的消息不重复追加。工具分页和输出上限仍然生效。
-- 只有本轮采用新摘要并正常返回结果，才额外追加一行 `compaction`，保存含最终回答的活动历史。它不含动态 system 和临时裁剪结果。会话保存成功后，内存中的 `Session.messages` 同步切换到这份历史。
-- [SessionStore](../agentlab/storage/session.py#L319) 重开时按最后一份有效压缩记录及后续消息恢复，默认按 60 条裁剪，尽量保留最近的摘要。旧文件没有压缩记录，照常回放。`get_session_transcript()` 忽略压缩记录和条数限制，供查阅原始消息。分叉仍复制完整文件。
+- 只有本轮采用新摘要并正常返回结果，才通过 [save_session()](../agentlab/storage/session.py#L326) 额外追加一行 `compaction`。这行保存完整的活动历史快照 `compacted_history`，包含摘要、保留的对话和最终回答。它不含动态 system 和临时裁剪结果。会话保存成功后，内存中的 `Session.messages` 同步切换到这份历史。
+- [_read_session()](../agentlab/storage/session.py#L475) 把快照中的消息字典 `compacted_messages` 还原为 `compacted_history`，用它替换已读列表 `loaded_messages`，再追加后续原始消息。重开时默认按 60 条裁剪，尽量保留最近的摘要。旧文件没有压缩记录，照常回放。`get_session_transcript()` 忽略压缩记录和条数限制，供查阅原始消息。分叉仍复制完整文件。
 - 每次产生新摘要会重复保存保留的近期消息，换取简单的恢复过程。JSONL 多行追加没有 SQLite 的事务保证。若末尾压缩记录截断，读回时跳过坏行，使用上一份有效记录和后续可读的原始消息。
 
 **会话 ID 全局唯一**　同一个 `SessionStore.directory` 下，活动区 `{id}.jsonl` 与归档区 `archived/{id}.jsonl` 共用一套 ID。切换工作区不会改变它。使用不同的 `AGENTLAB_SESSIONS` 目录可以隔离历史。

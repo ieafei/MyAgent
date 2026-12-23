@@ -98,28 +98,31 @@ class OutputArchive:
         try:
             if not self._is_safe_directory() or not self.directory.is_dir():
                 return
-            candidates = list(self.directory.iterdir())
+            archive_paths = list(self.directory.iterdir())
         except (OSError, RuntimeError) as caught_error:
             log.warning("[output_archive] 无法检查存档目录：%s", caught_error)
             return
-        deadline = time.time() - ARCHIVE_MAX_AGE_DAYS * 86400
-        for path in candidates:
-            match = _ARCHIVE_FILENAME.fullmatch(path.name)
-            if match is None:
+        expiration_cutoff = time.time() - ARCHIVE_MAX_AGE_DAYS * 86400
+        for path in archive_paths:
+            filename_match = _ARCHIVE_FILENAME.fullmatch(path.name)
+            if filename_match is None:
                 continue
             try:
-                metadata = path.lstat()
-                if not stat.S_ISREG(metadata.st_mode) or metadata.st_mtime >= deadline:
+                initial_file_stat = path.lstat()
+                if (
+                    not stat.S_ISREG(initial_file_stat.st_mode)
+                    or initial_file_stat.st_mtime >= expiration_cutoff
+                ):
                     continue
                 with path.open("rb") as archive_file:
-                    digest = hashlib.file_digest(archive_file, "sha1").hexdigest()[:8]
+                    content_hash = hashlib.file_digest(archive_file, "sha1").hexdigest()[:8]
                 # 核对期间被替换或重新引用的文件，留待下次再判断。
-                current = path.lstat()
+                current_file_stat = path.lstat()
                 if (
-                    digest == match.group(1)
-                    and os.path.samestat(metadata, current)
-                    and metadata.st_ctime_ns == current.st_ctime_ns
-                    and current.st_mtime < deadline
+                    content_hash == filename_match.group(1)
+                    and os.path.samestat(initial_file_stat, current_file_stat)
+                    and initial_file_stat.st_ctime_ns == current_file_stat.st_ctime_ns
+                    and current_file_stat.st_mtime < expiration_cutoff
                 ):
                     path.unlink()
             except OSError as caught_error:

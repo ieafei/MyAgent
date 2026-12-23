@@ -271,7 +271,7 @@ class AgentResult:
     reasoning: str | None = None
     """最后一轮模型的思考。中间各轮的思考在日志 [think] 里，这里只留收尾那条。"""
     compacted_history: tuple[Message, ...] | None = None
-    """本轮采用摘要后供续聊的活动历史，含最终回答，不含动态 system。"""
+    """本轮采用摘要后供续聊的完整历史，含摘要、保留的对话和最终回答，不含动态 system。"""
 
 
 def get_message_group_size(messages: Sequence[Message], index: int) -> int:
@@ -283,10 +283,10 @@ def get_message_group_size(messages: Sequence[Message], index: int) -> int:
     """
     if messages[index].role != "assistant" or not messages[index].get_tool_calls():
         return 1
-    span = 1
-    while index + span < len(messages) and messages[index + span].role == "tool":
-        span += 1
-    return span
+    group_size = 1
+    while index + group_size < len(messages) and messages[index + group_size].role == "tool":
+        group_size += 1
+    return group_size
 
 
 __all__ = [

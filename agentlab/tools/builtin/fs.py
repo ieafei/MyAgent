@@ -182,30 +182,30 @@ class ReadFile(_WorkspaceTool):
 
         text = await asyncio.to_thread(_read_text, path, self._workspace)
         lines = text.splitlines()
-        total = len(lines)
+        total_lines = len(lines)
         display_path = self._workspace.get_display_path(path)
 
-        if total == 0:
+        if total_lines == 0:
             return ToolResult.success(f"{display_path} 是空文件（0 字节）")
-        if offset > total:
+        if offset > total_lines:
             raise ToolError(
-                f"{display_path} 只有 {total} 行，offset={offset} 超出末尾；"
-                f"要看结尾请用 offset={max(1, total - limit + 1)}"
+                f"{display_path} 只有 {total_lines} 行，offset={offset} 超出末尾；"
+                f"要看结尾请用 offset={max(1, total_lines - limit + 1)}"
             )
 
-        chunk = lines[offset - 1 : offset - 1 + limit]
-        end = offset - 1 + len(chunk)
+        requested_lines = lines[offset - 1 : offset - 1 + limit]
+        last_line_number = offset - 1 + len(requested_lines)
 
         # 头部是分页的路标：没有它，模型不知道自己在哪一段，也不知道还有没有下文。
-        header = f"{display_path}  第 {offset}–{end} 行 / 共 {total} 行"
-        tips: list[str] = []
+        header = f"{display_path}  第 {offset}–{last_line_number} 行 / 共 {total_lines} 行"
+        pagination_hints: list[str] = []
         if offset > 1:
-            tips.append(f"前面还有 {offset - 1} 行")
-        if end < total:
-            tips.append(f"用 offset={end + 1} 继续")
-        if tips:
-            header += "（" + "；".join(tips) + "）"
-        return ToolResult.success(header + "\n" + "\n".join(chunk))
+            pagination_hints.append(f"前面还有 {offset - 1} 行")
+        if last_line_number < total_lines:
+            pagination_hints.append(f"用 offset={last_line_number + 1} 继续")
+        if pagination_hints:
+            header += "（" + "；".join(pagination_hints) + "）"
+        return ToolResult.success(header + "\n" + "\n".join(requested_lines))
 
 
 class WriteFile(_WorkspaceTool):
@@ -272,24 +272,24 @@ class EditFile(_WorkspaceTool):
         if original_file_stat is None:
             raise ToolError(f"文件不存在：{display_path}")
         text = await asyncio.to_thread(_read_text, path, self._workspace)
-        hits = text.count(old_text)
-        if hits == 0:
+        match_count = text.count(old_text)
+        if match_count == 0:
             raise ToolError(
                 f"在 {display_path} 里没找到 old_text。请先用 read_file 确认原文："
                 "缩进、空行、行尾空格、引号必须完全一致。"
             )
-        if hits > 1:
+        if match_count > 1:
             raise ToolError(
-                f"old_text 在 {display_path} 里出现了 {hits} 次，无法确定改哪一处。"
+                f"old_text 在 {display_path} 里出现了 {match_count} 次，无法确定改哪一处。"
                 "请把它扩大到能唯一定位，例如带上相邻的一两行。"
             )
 
         line_number = text[: text.index(old_text)].count("\n") + 1
-        updated = text.replace(old_text, new_text, 1)
-        await _write_text(path, updated, original_file_stat)
+        updated_text = text.replace(old_text, new_text, 1)
+        await _write_text(path, updated_text, original_file_stat)
         return ToolResult.success(
             f"已修改 {display_path}（从第 {line_number} 行起替换 1 处；"
-            f"文件现在 {len(updated.splitlines())} 行）"
+            f"文件现在 {len(updated_text.splitlines())} 行）"
         )
 
 
@@ -325,12 +325,14 @@ class ListFiles(_WorkspaceTool):
         if not base.exists():
             raise ToolError(f"目录不存在：{display_path}")
 
-        entries, capped = await asyncio.to_thread(self._list_directory_entries, base, depth)
+        entries, reached_entry_limit = await asyncio.to_thread(
+            self._list_directory_entries, base, depth
+        )
         if not entries:
             return ToolResult.success(f"{display_path} 是空目录（已跳过 .git/.venv 等）")
 
         summary = f"共 {len(entries)} 项"
-        if capped:
+        if reached_entry_limit:
             summary += f"（已到上限 {MAX_LIST_ENTRIES}，用更具体的 path 缩小）"
         return ToolResult.success("\n".join(entries) + "\n" + summary)
 
@@ -381,24 +383,24 @@ _MARKDOWN_HEADING = re.compile(r" {0,3}#{1,6}(?:[ \t]|$)")
 
 def _get_markdown_sections(file_lines: list[str]) -> Iterator[tuple[int, list[str]]]:
     """按相邻的 # 标题切块，返回起始行号和原文。首个标题前的文字单独成块。"""
-    section_start = 0
-    fence = ""
-    for index, file_line in enumerate(file_lines):
+    section_start_index = 0
+    code_fence = ""
+    for line_index, file_line in enumerate(file_lines):
         # 代码示例里的 Python 注释也可能以 "# " 开头。
-        if fence:
-            closing = re.fullmatch(r" {0,3}(`+|~+)[ \t]*", file_line)
-            if closing and closing.group(1).startswith(fence):
-                fence = ""
+        if code_fence:
+            closing_fence_match = re.fullmatch(r" {0,3}(`+|~+)[ \t]*", file_line)
+            if closing_fence_match and closing_fence_match.group(1).startswith(code_fence):
+                code_fence = ""
             continue
-        opening = re.match(r" {0,3}(`{3,}|~{3,})", file_line)
-        if opening:
-            fence = opening.group(1)
+        opening_fence_match = re.match(r" {0,3}(`{3,}|~{3,})", file_line)
+        if opening_fence_match:
+            code_fence = opening_fence_match.group(1)
         elif _MARKDOWN_HEADING.match(file_line):
-            if index > section_start:
-                yield section_start + 1, file_lines[section_start:index]
-            section_start = index
-    if section_start < len(file_lines):
-        yield section_start + 1, file_lines[section_start:]
+            if line_index > section_start_index:
+                yield section_start_index + 1, file_lines[section_start_index:line_index]
+            section_start_index = line_index
+    if section_start_index < len(file_lines):
+        yield section_start_index + 1, file_lines[section_start_index:]
 
 
 class Grep(_WorkspaceTool):
@@ -449,27 +451,27 @@ class Grep(_WorkspaceTool):
         if not base.exists():
             raise ToolError(f"路径不存在：{self._workspace.get_display_path(base)}")
 
-        hits, scanned, capped = await asyncio.to_thread(
+        matches, scanned_file_count, reached_match_limit = await asyncio.to_thread(
             self._search_files, base, regex, glob, max_matches, return_sections
         )
-        if not hits:
-            scope = f"glob={glob!r}" if glob else "全部文本文件"
+        if not matches:
+            file_filter = f"glob={glob!r}" if glob else "全部文本文件"
             return ToolResult.success(
-                f"没有匹配：pattern={pattern!r}（{scope}，扫描 {scanned} 个文件）"
+                f"没有匹配：pattern={pattern!r}（{file_filter}，扫描 {scanned_file_count} 个文件）"
             )
 
-        body = "\n".join(hits)
-        notice = (
+        formatted_matches = "\n".join(matches)
+        limit_notice = (
             f"（已到上限 {max_matches} 条，可能还有更多：加上 glob 或收紧 pattern）"
-            if capped
+            if reached_match_limit
             else ""
         )
         # 两种模式都把工具提示放在原文之前，避免被当作最后一行的内容引用。
         if return_sections:
-            header = f"grep 返回 {len(hits)} 个小节{notice}，格式为 行号|原文"
+            header = f"grep 返回 {len(matches)} 个小节{limit_notice}，格式为 行号|原文"
         else:
-            header = f"匹配 {len(hits)} 处{notice}："
-        return ToolResult.success(f"{header}\n{body}")
+            header = f"匹配 {len(matches)} 处{limit_notice}："
+        return ToolResult.success(f"{header}\n{formatted_matches}")
 
     def _search_files(
         self,
@@ -480,23 +482,23 @@ class Grep(_WorkspaceTool):
         return_sections: bool,
     ) -> tuple[list[str], int, bool]:
         """返回 (命中行或小节, 扫描文件数, 是否触顶)。二进制与超大文件直接跳过。"""
-        hits: list[str] = []
-        body_hits: list[str] = []
-        scanned = 0
+        matches: list[str] = []
+        body_only_matches: list[str] = []
+        scanned_file_count = 0
         for path in self._workspace.list_matching_files(base, glob):
             if return_sections and path.suffix != ".md":
                 continue
             try:
                 if path.is_symlink() and not path.resolve().is_relative_to(self._workspace.root):
                     continue
-                scanned += 1
-                data = path.read_bytes()
+                scanned_file_count += 1
+                file_bytes = path.read_bytes()
             except OSError:
                 continue
-            if len(data) > MAX_FILE_BYTES or b"\x00" in data[:4096]:
+            if len(file_bytes) > MAX_FILE_BYTES or b"\x00" in file_bytes[:4096]:
                 continue
             try:
-                text = data.decode("utf-8")
+                text = file_bytes.decode("utf-8")
             except UnicodeDecodeError:
                 continue
             display_path = self._workspace.get_display_path(path)
@@ -504,33 +506,35 @@ class Grep(_WorkspaceTool):
             if not return_sections:
                 for line_number, file_line in enumerate(file_lines, 1):
                     if regex.search(file_line):
-                        hits.append(f"{display_path}:{line_number}: {file_line.strip()[:200]}")
-                        if len(hits) >= max_matches:
-                            return hits, scanned, True
+                        matches.append(f"{display_path}:{line_number}: {file_line.strip()[:200]}")
+                        if len(matches) >= max_matches:
+                            return matches, scanned_file_count, True
                 continue
 
-            for start, section in _get_markdown_sections(file_lines):
+            for first_line_number, section_lines in _get_markdown_sections(file_lines):
                 # 正文先命中也要继续找标题，后面的文件里可能有更相关的小节。
-                if _MARKDOWN_HEADING.match(section[0]) and regex.search(section[0]):
-                    destination = hits
-                elif len(body_hits) < max_matches and any(
-                    regex.search(file_line) for file_line in section
+                if _MARKDOWN_HEADING.match(section_lines[0]) and regex.search(section_lines[0]):
+                    target_matches = matches
+                elif len(body_only_matches) < max_matches and any(
+                    regex.search(file_line) for file_line in section_lines
                 ):
-                    destination = body_hits
+                    target_matches = body_only_matches
                 else:
                     continue
-                end = start + len(section) - 1
+                last_line_number = first_line_number + len(section_lines) - 1
                 # 匹配结束后再加原文件行号，空行也占一行，方便模型逐句引用。
                 numbered_section = "\n".join(
                     f"{line_number}|{file_line}"
-                    for line_number, file_line in enumerate(section, start=start)
+                    for line_number, file_line in enumerate(section_lines, start=first_line_number)
                 )
-                destination.append(f"{display_path}:{start}-{end}:\n{numbered_section}")
-                if len(hits) >= max_matches:
-                    return hits, scanned, True
+                target_matches.append(
+                    f"{display_path}:{first_line_number}-{last_line_number}:\n{numbered_section}"
+                )
+                if len(matches) >= max_matches:
+                    return matches, scanned_file_count, True
 
-        hits.extend(body_hits[: max_matches - len(hits)])
-        return hits, scanned, len(hits) >= max_matches
+        matches.extend(body_only_matches[: max_matches - len(matches)])
+        return matches, scanned_file_count, len(matches) >= max_matches
 
 
 def make_file_tools(root: str | Path = ".") -> list[Tool]:

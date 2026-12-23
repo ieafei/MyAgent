@@ -113,17 +113,17 @@ def _messages_to_openai(messages: Sequence[Message]) -> list[dict[str, object]]:
 
         if message.role == "assistant":
             text = strip_unencodable(message.get_text())
-            calls = message.get_tool_calls()
-            if not text and not calls:
+            tool_calls = message.get_tool_calls()
+            if not text and not tool_calls:
                 # 提前拦，比让服务端回一个看不懂的 400 强。
                 raise BadRequestError("assistant 消息既没有文本也没有工具调用，发出去必被拒")
-            item: dict[str, object] = {
+            assistant_payload: dict[str, object] = {
                 "role": "assistant",
                 # 有工具调用、没有文本时必须给 None；给 "" 有些服务会报错。
                 "content": text or None,
             }
-            if calls:
-                item["tool_calls"] = [
+            if tool_calls:
+                assistant_payload["tool_calls"] = [
                     {
                         "id": call.id,
                         "type": "function",
@@ -135,9 +135,9 @@ def _messages_to_openai(messages: Sequence[Message]) -> list[dict[str, object]]:
                             "arguments": strip_unencodable(call.arguments) or "{}",
                         },
                     }
-                    for call in calls
+                    for call in tool_calls
                 ]
-            openai_messages.append(item)
+            openai_messages.append(assistant_payload)
             continue
 
         openai_messages.append(
@@ -182,15 +182,19 @@ def _openai_to_usage(data: dict[str, object]) -> Usage:
     if not isinstance(usage_value, dict):
         return Usage()
 
-    details = usage_value.get("prompt_tokens_details")
-    cached = details.get("cached_tokens") if isinstance(details, dict) else None
-    if cached is None:
-        cached = usage_value.get("prompt_cache_hit_tokens")
+    prompt_token_details = usage_value.get("prompt_tokens_details")
+    cached_input_tokens = (
+        prompt_token_details.get("cached_tokens")
+        if isinstance(prompt_token_details, dict)
+        else None
+    )
+    if cached_input_tokens is None:
+        cached_input_tokens = usage_value.get("prompt_cache_hit_tokens")
 
     return Usage(
         input_tokens=int(usage_value.get("prompt_tokens") or 0),
         output_tokens=int(usage_value.get("completion_tokens") or 0),
-        cached_input_tokens=int(cached or 0),
+        cached_input_tokens=int(cached_input_tokens or 0),
     )
 
 
@@ -256,8 +260,8 @@ def _openai_to_completion(data: dict[str, object], model: str) -> Completion:
     finish_reason_value = choice.get("finish_reason")
     finish_reason = finish_reason_value if isinstance(finish_reason_value, str) else None
     # 兜底：有工具调用就当 tool_use，否则当作正常说完。只有这个判断是"猜"的。
-    has_call = any(isinstance(block, ToolCallBlock) for block in blocks)
-    stop_reason = _finish_reason_to_stop(finish_reason, has_call)
+    has_tool_call = any(isinstance(block, ToolCallBlock) for block in blocks)
+    stop_reason = _finish_reason_to_stop(finish_reason, has_tool_call)
 
     return Completion(
         message=Message(role="assistant", content=tuple(blocks)),
@@ -297,22 +301,24 @@ class _StreamAccumulator:
             for call in tool_calls:
                 self._add_tool_call_delta(call)
 
-    def _add_tool_call_delta(self, call: object) -> None:
-        if not isinstance(call, dict):
+    def _add_tool_call_delta(self, tool_call_delta: object) -> None:
+        if not isinstance(tool_call_delta, dict):
             return
-        index = int(call.get("index") or 0)
-        slot = self._tool_calls.setdefault(index, {"id": "", "name": "", "arguments": ""})
-        call_id = call.get("id")
+        tool_call_index = int(tool_call_delta.get("index") or 0)
+        partial_tool_call = self._tool_calls.setdefault(
+            tool_call_index, {"id": "", "name": "", "arguments": ""}
+        )
+        call_id = tool_call_delta.get("id")
         if isinstance(call_id, str) and call_id:
-            slot["id"] = call_id
-        function = call.get("function")
+            partial_tool_call["id"] = call_id
+        function = tool_call_delta.get("function")
         if isinstance(function, dict):
             name = function.get("name")
             if isinstance(name, str) and name:
-                slot["name"] = name
-            arguments = function.get("arguments")
-            if isinstance(arguments, str):
-                slot["arguments"] += arguments
+                partial_tool_call["name"] = name
+            arguments_fragment = function.get("arguments")
+            if isinstance(arguments_fragment, str):
+                partial_tool_call["arguments"] += arguments_fragment
 
     def build_message(self) -> Message:
         """把累积结果拼成 assistant 消息。"""
@@ -435,17 +441,17 @@ class OpenAIClient(LLMClient):
             )
 
         try:
-            data = response.json()
+            response_data = response.json()
         except ValueError as error:
             raise ResponseFormatError(
                 f"响应不是合法 JSON：{flatten_and_clip(response.text, _PREVIEW_LIMIT)}"
             ) from error
-        if not isinstance(data, dict):
+        if not isinstance(response_data, dict):
             raise ResponseFormatError(
                 f"响应顶层不是对象：{flatten_and_clip(response.text, _PREVIEW_LIMIT)}"
             )
 
-        return _openai_to_completion(data, self._model)
+        return _openai_to_completion(response_data, self._model)
 
     async def stream_completion(
         self,
@@ -480,10 +486,10 @@ class OpenAIClient(LLMClient):
                 },
             ) as response:
                 if response.status_code != 200:
-                    body = (await response.aread()).decode("utf-8", errors="replace")
+                    error_body = (await response.aread()).decode("utf-8", errors="replace")
                     raise _http_status_to_error(
                         response.status_code,
-                        body,
+                        error_body,
                         retry_after=_parse_retry_after(response),
                     )
 
@@ -538,8 +544,8 @@ class OpenAIClient(LLMClient):
                         usage = _openai_to_usage(chunk)
 
                 message = accumulator.build_message()
-                has_call = any(isinstance(block, ToolCallBlock) for block in message.content)
-                stop_reason = _finish_reason_to_stop(finish_reason, has_call)
+                has_tool_call = any(isinstance(block, ToolCallBlock) for block in message.content)
+                stop_reason = _finish_reason_to_stop(finish_reason, has_tool_call)
                 if not saw_done or not received_any_choice:
                     # 流坏在半路：EOF 前没等到 [DONE]，或一个内容块都没有。
                     # 宽松兜底只适用于"完整收尾但服务端没给 finish_reason"，

@@ -25,29 +25,29 @@ def discover_skills(workspace_root: Path) -> tuple[Skill, ...]:
     """项目级技能覆盖同名用户级技能，未声明名称时使用目录名。"""
     skills_by_name: dict[str, Skill] = {}
     for root in (Path.home(), workspace_root.resolve()):
-        directory = root / ".agentlab" / SKILLS_DIR_NAME
-        if not directory.is_dir() or directory.resolve() != directory:
+        skills_root = root / ".agentlab" / SKILLS_DIR_NAME
+        if not skills_root.is_dir() or skills_root.resolve() != skills_root:
             continue
         try:
-            skill_directories = sorted(directory.iterdir())
+            skill_directories = sorted(skills_root.iterdir())
         except OSError as error:
-            log.warning("[skills] 跳过 %s：%s", directory, error)
+            log.warning("[skills] 跳过 %s：%s", skills_root, error)
             continue
         for skill_directory in skill_directories:
             markdown_path = skill_directory / SKILL_FILE_NAME
             if not markdown_path.is_file() or markdown_path.resolve() != markdown_path:
                 continue
             try:
-                fields = _read_frontmatter(markdown_path)
+                frontmatter = _read_frontmatter(markdown_path)
             except OSError as error:
                 log.warning("[skills] 跳过 %s：%s", markdown_path, error)
                 continue
-            description = fields.get("description")
+            description = frontmatter.get("description")
             if not description:
                 log.warning("[skills] 跳过 %s：缺 description 或头部未闭合", markdown_path)
                 continue
-            name = fields.get("name") or skill_directory.name
-            skills_by_name[name] = Skill(name, description, markdown_path)
+            skill_name = frontmatter.get("name") or skill_directory.name
+            skills_by_name[skill_name] = Skill(skill_name, description, markdown_path)
     return tuple(skills_by_name.values())
 
 

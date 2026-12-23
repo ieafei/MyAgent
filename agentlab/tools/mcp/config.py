@@ -88,20 +88,20 @@ def _load_server_configs(path: Path) -> tuple[McpServerConfig, ...]:
     if not path.is_file():
         return ()
     try:
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        config_document = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError) as caught_error:
         log.warning("[mcp] 跳过 %s：读不了（%s）", path, caught_error)
         return ()
-    server_entries = data.get("mcp_servers", {})
+    server_entries = config_document.get("mcp_servers", {})
     if not isinstance(server_entries, dict):
         log.warning("[mcp] 跳过 %s：mcp_servers 必须是表（[mcp_servers.名字]）", path)
         return ()
-    configs = [
+    server_configs = [
         server_config
         for name, server_entry in server_entries.items()
         if (server_config := _parse_server_config(str(name), server_entry)) is not None
     ]
-    return tuple(configs)
+    return tuple(server_configs)
 
 
 def _parse_server_config(name: str, server_entry: object) -> McpServerConfig | None:

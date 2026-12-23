@@ -131,34 +131,34 @@ class ToolRegistry:
         tool_call_id 用的就是 call.id —— 配对凭证必须原样传回，
         否则所有数据结构都合法，只有模型会拿着 A 的结果去推理 B。
         """
-        result = await self._execute_tool(call.name, call.arguments)
-        return _tool_result_to_block(result, call.id)
+        tool_result = await self._execute_tool(call.name, call.arguments)
+        return _tool_result_to_block(tool_result, call.id)
 
     async def execute_tool_calls(
         self, calls: Sequence[ToolCallBlock]
     ) -> tuple[ToolResultBlock, ...]:
         """连续的只读调用分批并行。写入前等待读完，写入后才开始下一批。"""
-        results: list[ToolResultBlock] = []
-        parallel_calls: list[ToolCallBlock] = []
+        tool_results: list[ToolResultBlock] = []
+        parallel_read_calls: list[ToolCallBlock] = []
 
         async def execute_pending_reads() -> None:
-            if parallel_calls:
+            if parallel_read_calls:
                 # gather 按传入顺序返回，即使后面的读操作先完成也不会错位。
-                pending_reads = (self.execute_tool_call(call) for call in parallel_calls)
-                results.extend(await asyncio.gather(*pending_reads))
-                parallel_calls.clear()
+                pending_reads = (self.execute_tool_call(call) for call in parallel_read_calls)
+                tool_results.extend(await asyncio.gather(*pending_reads))
+                parallel_read_calls.clear()
 
         for call in calls:
             tool = self._tools_by_name.get(call.name)
             if tool is not None and tool.can_run_in_parallel:
-                parallel_calls.append(call)
-                if len(parallel_calls) == _MAX_PARALLEL_CALLS:
+                parallel_read_calls.append(call)
+                if len(parallel_read_calls) == _MAX_PARALLEL_CALLS:
                     await execute_pending_reads()
             else:
                 await execute_pending_reads()
-                results.append(await self.execute_tool_call(call))
+                tool_results.append(await self.execute_tool_call(call))
         await execute_pending_reads()
-        return tuple(results)
+        return tuple(tool_results)
 
     async def _execute_tool(self, name: str, tool_arguments_json: str) -> ToolResult:
         # 1) 查表：模型偶尔会凭空点一个不存在的工具，把可用清单给它，它下一轮就能改。
@@ -180,9 +180,9 @@ class ToolRegistry:
         # 4) 执行 + 超时 + 5) 兜异常：三类结果分开，责任归属才看得清。
         #    权限判断不在这里，见文件开头：需要审批时由工具自己 await，不经过 registry。
         #    超时直接读工具的声明：默认值在 Tool 基类，shell 覆写成 1 小时。
-        limit = tool.tool_timeout_s
+        timeout_seconds = tool.tool_timeout_s
         try:
-            result = await asyncio.wait_for(tool.run(tool_arguments), timeout=limit)
+            tool_result = await asyncio.wait_for(tool.run(tool_arguments), timeout=timeout_seconds)
         except ToolError as caught_error:
             # 意料之中的坏输入，消息本身就能指导模型换条路。
             return ToolResult.fail(str(caught_error))
@@ -191,7 +191,7 @@ class ToolRegistry:
             # 所以文案是"结果未知 + 先确认现状"，而不是"换个方式再试"：
             # 后者会诱导模型对同一件事再执行一遍（MCP 工具尤其危险）。
             return ToolResult.fail(
-                f"{name} 执行超时（超过 {limit:g} 秒），已放弃等待。"
+                f"{name} 执行超时（超过 {timeout_seconds:g} 秒），已放弃等待。"
                 "请求可能已经执行也可能没有，结果未知；请先确认现状，再决定是否重试。"
             )
         except Exception:
@@ -203,7 +203,7 @@ class ToolRegistry:
 
         # 6) 截断：仍是正常结果，只是可能不完整；truncated 供 UI 标一句。
         output_sink = self._output_sink if tool.archive_output else None
-        return _truncate_tool_result(result, self._max_chars, output_sink, name)
+        return _truncate_tool_result(tool_result, self._max_chars, output_sink, name)
 
     def _validate_tool_arguments(
         self, name: str, tool_arguments: Mapping[str, object]
@@ -225,10 +225,10 @@ class ToolRegistry:
         return f"参数不合法：{argument_path} → {first_validation_error.message}"
 
 
-def _tool_result_to_block(result: ToolResult, tool_call_id: str) -> ToolResultBlock:
+def _tool_result_to_block(tool_result: ToolResult, tool_call_id: str) -> ToolResultBlock:
     """原样保留调用 ID，确保模型能把结果配对到对应的工具调用。"""
     return ToolResultBlock(
-        tool_call_id=tool_call_id, content=result.content, is_error=result.is_error
+        tool_call_id=tool_call_id, content=tool_result.content, is_error=tool_result.is_error
     )
 
 
@@ -259,7 +259,7 @@ def _parse_tool_arguments(tool_arguments_json: str) -> tuple[dict[str, object], 
 
 
 def _truncate_tool_result(
-    result: ToolResult,
+    tool_result: ToolResult,
     max_chars: int,
     output_sink: OutputSink | None,
     name: str,
@@ -269,20 +269,22 @@ def _truncate_tool_result(
     正文额度先扣掉提示语预算：max_chars 管的是整块回填文本，
     否则"截断到 24000"实际回填 24300，预算就成了摆设。
 
-    `result.truncated` 已经为真时不再落盘：工具自己（`shell` / `fetch`）在砍的时候
+    `tool_result.truncated` 已经为真时不再落盘：工具自己（`shell` / `fetch`）在砍的时候
     就带着自己的额度落过一次，这里再落只会多出一份内容相近、只差提示语的副本。
     """
-    reserve = min(_HINT_RESERVE, max_chars // 2)
-    text, truncated = truncate_output(
-        result.content,
-        max(1, max_chars - reserve),
-        output_sink=None if result.truncated else output_sink,
+    hint_budget_chars = min(_HINT_RESERVE, max_chars // 2)
+    shortened_content, truncated = truncate_output(
+        tool_result.content,
+        max(1, max_chars - hint_budget_chars),
+        output_sink=None if tool_result.truncated else output_sink,
         label=name,
     )
     if not truncated:
-        return result
-    hint = _TRUNCATED_HINT.format(total=len(result.content), kept=len(text))
-    return ToolResult(content=text + hint, is_error=result.is_error, truncated=True)
+        return tool_result
+    hint = _TRUNCATED_HINT.format(total=len(tool_result.content), kept=len(shortened_content))
+    return ToolResult(
+        content=shortened_content + hint, is_error=tool_result.is_error, truncated=True
+    )
 
 
 __all__ = ["ToolRegistry"]

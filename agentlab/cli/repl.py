@@ -205,16 +205,16 @@ def _run_session_turn(
     start_time = time.perf_counter()
     # 用量在这里建、也在这里用完：它不跨 run 持有状态，只是往文件里追加一行。
     run_usage = AgentRunUsage()
-    # 一次 run 只有两种结论：跑完了（`result` 有值）或者没跑完（`turn_error` 有值）。
+    # 运行成功时有 agent_result，失败时有 turn_error。
     # 失败分支**不 return**，而是记下原因走到下面同一个记账块——成功与失败只差调哪个
     # `append_*`，「写不进用量就打红字、不中断」只该写一份。
-    result: AgentResult | None = None
+    agent_result: AgentResult | None = None
     turn_error: BaseException | None = None
     step_count = 0
     try:
         # 在终端层创建事件和审批回调，避免 run_agent 依赖 console。
         # 每 run 各新建一个，不跨 run 复用——它们和这次 `asyncio.run()` 的循环同寿。
-        result = asyncio.run(
+        agent_result = asyncio.run(
             run_agent(
                 text,
                 session.messages,
@@ -263,9 +263,9 @@ def _run_session_turn(
 
     elapsed_ms = int((time.perf_counter() - start_time) * 1000)
     try:
-        if result is not None:
+        if agent_result is not None:
             run_usage.append_result(
-                result, session_id=session.id, prompt=text, elapsed_ms=elapsed_ms
+                agent_result, session_id=session.id, prompt=text, elapsed_ms=elapsed_ms
             )
         elif turn_error is not None:
             # 步数由调用方传：只有 `StepLimitError` 自带真实步数，其余几支确实不知道走了
@@ -283,25 +283,25 @@ def _run_session_turn(
         # 也不该把上面那个真正的错误盖掉。口径与下面 `store.save` 一致。
         console.print(f"[red]运行用量落盘失败[/]：{write_error}")
 
-    if result is None:
+    if agent_result is None:
         # 没拿到结果，说明上面某一支已经打印过原因；历史保持原样，这一轮到此为止。
         return
 
     # 从本轮 user 开始，跳过入场时添加的 system 和已经保存的对话。
     last_user_index = max(
         message_index
-        for message_index, message in enumerate(result.messages)
+        for message_index, message in enumerate(agent_result.messages)
         if message.role == "user"
     )
-    turn_messages = result.messages[last_user_index:]
+    new_messages = agent_result.messages[last_user_index:]
     # 原始消息只追加一次。采用摘要时，后续对话从新的活动历史接着走。
     try:
         session_store.save_session(
-            session, *turn_messages, compacted_history=result.compacted_history
+            session, *new_messages, compacted_history=agent_result.compacted_history
         )
     except OSError as error:
         # 多行追加可能只写入部分记录。保存成功前不切换内存中的活动历史。
         console.print(f"[red]历史落盘失败[/]：{error}")
     # 账在渲染之前就已经记完：渲染只是往终端打，而用量该记的是"这次运行花了多少"——
     # 即使终端是管道、`_render_run_summary` 中途断了（BrokenPipe），这笔账也已经成立。
-    _render_run_summary(console, result, elapsed_ms)
+    _render_run_summary(console, agent_result, elapsed_ms)

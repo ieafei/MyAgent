@@ -98,22 +98,22 @@ def _create_stream_handler(console: Console) -> EventHandler:
     return render_event
 
 
-def _render_run_summary(console: Console, result: AgentResult, latency_ms: int) -> None:
+def _render_run_summary(console: Console, agent_result: AgentResult, latency_ms: int) -> None:
     """收尾：账。
 
     最终回答已经由 `TextDelta` 逐字打过（打字机效果），这里不再用 Markdown 重画——
     重画会重复。只补空行收尾、打账。
     """
     console.print()  # 关闭打字机那一行
-    if not result.last_llm_text.strip():
+    if not agent_result.last_llm_text.strip():
         # 只有真的一字没流才打这句（比如全程只调工具、没给最终回答）。
         console.print("[dim]（这一轮模型没有给出最终回答）[/]")
 
     console.print()
     console.print(
-        f"[dim]{result.steps} 步 · in {result.usage.input_tokens} / "
-        f"out {result.usage.output_tokens} · 缓存 {result.usage.cached_input_tokens} · "
-        f"{latency_ms}ms · {result.model or '未知模型'}[/]"
+        f"[dim]{agent_result.steps} 步 · in {agent_result.usage.input_tokens} / "
+        f"out {agent_result.usage.output_tokens} · 缓存 {agent_result.usage.cached_input_tokens} · "
+        f"{latency_ms}ms · {agent_result.model or '未知模型'}[/]"
     )
 
 

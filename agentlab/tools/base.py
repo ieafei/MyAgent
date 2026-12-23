@@ -200,24 +200,24 @@ def truncate_output(
     """
     if not 0.0 < head_ratio < 1.0:
         raise ValueError(f"head_ratio 必须在 (0, 1) 之间，收到 {head_ratio!r}")
-    note = _archive_output_and_format_note(text, output_sink, label)
+    archive_note = _archive_output_and_format_note(text, output_sink, label)
     if limit <= 0 or len(text) <= limit:
-        return note + text, False
+        return archive_note + text, False
 
-    head = int(limit * head_ratio)
-    tail = limit - head
+    head_chars = int(limit * head_ratio)
+    tail_chars = limit - head_chars
 
     # 头段退到最近的行首，尾段进到最近的行首；找不到换行（超长单行）才硬切。
-    head_cut = text.rfind("\n", 0, head)
-    if head_cut == -1:
-        head_cut = head
-    tail_cut = text.find("\n", len(text) - tail)
-    tail_cut = len(text) - tail if tail_cut == -1 else tail_cut + 1
+    head_end = text.rfind("\n", 0, head_chars)
+    if head_end == -1:
+        head_end = head_chars
+    tail_start = text.find("\n", len(text) - tail_chars)
+    tail_start = len(text) - tail_chars if tail_start == -1 else tail_start + 1
 
-    omitted = tail_cut - head_cut
-    marker = _MARKER.format(omitted=omitted)
+    omitted_chars = tail_start - head_end
+    omission_marker = _MARKER.format(omitted=omitted_chars)
     # 返回长度 ≈ limit + 标记长度：标记不占正文预算。
-    return note + text[:head_cut] + marker + text[tail_cut:], True
+    return archive_note + text[:head_end] + omission_marker + text[tail_start:], True
 
 
 __all__ = [

@@ -162,11 +162,11 @@ class McpTool(Tool):
 
     async def run(self, tool_arguments: Mapping[str, object]) -> ToolResult:
         try:
-            result = await self._mcp_client.call_tool(self._remote_name, dict(tool_arguments))
+            mcp_result = await self._mcp_client.call_tool(self._remote_name, dict(tool_arguments))
         except McpToolError as caught_error:
             # 这一次调用没成（协议错误 / 连接中途断）：消息原文给模型，它自己换路。
             return ToolResult.fail(str(caught_error))
-        return _mcp_to_tool_result(result)
+        return _mcp_to_tool_result(mcp_result)
 
 
 def _sanitize_name_part(part: str) -> str:
@@ -186,7 +186,7 @@ def _normalize_input_schema(input_schema: Mapping[str, Any]) -> dict[str, Any]:
     return schema
 
 
-def _mcp_to_tool_result(result: Mapping[str, Any]) -> ToolResult:
+def _mcp_to_tool_result(mcp_result: Mapping[str, Any]) -> ToolResult:
     """MCP 的 CallToolResult → ToolResult。
 
     结果一律转成文本（agentlab 的 ToolResult 只有字符串，见 base.py 的两条
@@ -194,18 +194,20 @@ def _mcp_to_tool_result(result: Mapping[str, Any]) -> ToolResult:
     回来"——模型知道有什么，也拿不到乱码。`isError: true` 是结果的一部分
     不是异常：工具说"这事没成"，模型需要看到它，转成 ToolResult(is_error=True)。
     """
-    parts: list[str] = []
-    for item in result.get("content", []):
-        if not isinstance(item, Mapping):
+    content_parts: list[str] = []
+    for content_block in mcp_result.get("content", []):
+        if not isinstance(content_block, Mapping):
             continue
-        kind = item.get("type", "text")
-        if kind == "text":
-            text = item.get("text", "")
-            parts.append(text if isinstance(text, str) else json.dumps(text, ensure_ascii=False))
+        block_type = content_block.get("type", "text")
+        if block_type == "text":
+            text = content_block.get("text", "")
+            content_parts.append(
+                text if isinstance(text, str) else json.dumps(text, ensure_ascii=False)
+            )
         else:
-            parts.append(f"[{kind} 内容：agentlab 只回文本，这一段没有取回来]")
-    body = "\n".join(text_part for text_part in parts if text_part)
-    is_error = bool(result.get("isError"))
-    if not body:
-        body = "（工具报错但没给说明）" if is_error else "（空结果）"
-    return ToolResult(content=body, is_error=is_error)
+            content_parts.append(f"[{block_type} 内容：agentlab 只回文本，这一段没有取回来]")
+    result_text = "\n".join(text_part for text_part in content_parts if text_part)
+    is_error = bool(mcp_result.get("isError"))
+    if not result_text:
+        result_text = "（工具报错但没给说明）" if is_error else "（空结果）"
+    return ToolResult(content=result_text, is_error=is_error)

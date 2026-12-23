@@ -84,7 +84,7 @@ class McpClient:
         McpStartupError；失败后连接是否可信由上层决定要不要 close_connection。
         """
         try:
-            result = await asyncio.wait_for(
+            list_tools_response = await asyncio.wait_for(
                 self._rpc_engine.send_request("tools/list", {}), timeout=startup_timeout
             )
         except TimeoutError as caught_error:
@@ -93,7 +93,7 @@ class McpClient:
             ) from caught_error
         except ConnectionLost as caught_error:
             raise McpStartupError(f"tools/list 期间连接中断：{caught_error}") from caught_error
-        return list(result.get("tools", []))
+        return list(list_tools_response.get("tools", []))
 
     async def call_tool(self, name: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
         """调一个工具，返回 MCP 原样的 result（content 列表 + isError）。
