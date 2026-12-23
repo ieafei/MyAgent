@@ -459,10 +459,17 @@ class Grep(_WorkspaceTool):
             )
 
         body = "\n".join(hits)
-        tail = ""
-        if capped:
-            tail = f"\n（已到上限 {max_matches} 条，可能还有更多：加上 glob 或收紧 pattern）"
-        return ToolResult.success(f"匹配 {len(hits)} 处：\n{body}{tail}")
+        notice = (
+            f"（已到上限 {max_matches} 条，可能还有更多：加上 glob 或收紧 pattern）"
+            if capped
+            else ""
+        )
+        # 两种模式都把工具提示放在原文之前，避免被当作最后一行的内容引用。
+        if return_sections:
+            header = f"grep 返回 {len(hits)} 个小节{notice}，格式为 行号|原文"
+        else:
+            header = f"匹配 {len(hits)} 处{notice}："
+        return ToolResult.success(f"{header}\n{body}")
 
     def _search_files(
         self,
@@ -513,7 +520,12 @@ class Grep(_WorkspaceTool):
                 else:
                     continue
                 end = start + len(section) - 1
-                destination.append(f"{display_path}:{start}-{end}:\n" + "\n".join(section))
+                # 匹配结束后再加原文件行号，空行也占一行，方便模型逐句引用。
+                numbered_section = "\n".join(
+                    f"{line_number}|{file_line}"
+                    for line_number, file_line in enumerate(section, start=start)
+                )
+                destination.append(f"{display_path}:{start}-{end}:\n{numbered_section}")
                 if len(hits) >= max_matches:
                     return hits, scanned, True
 
