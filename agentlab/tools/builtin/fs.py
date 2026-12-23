@@ -376,6 +376,9 @@ class ListFiles(_WorkspaceTool):
         return entries, truncated
 
 
+_MARKDOWN_HEADING = re.compile(r" {0,3}#{1,6}(?:[ \t]|$)")
+
+
 def _get_markdown_sections(file_lines: list[str]) -> Iterator[tuple[int, list[str]]]:
     """按相邻的 # 标题切块，返回起始行号和原文。首个标题前的文字单独成块。"""
     section_start = 0
@@ -390,7 +393,7 @@ def _get_markdown_sections(file_lines: list[str]) -> Iterator[tuple[int, list[st
         opening = re.match(r" {0,3}(`{3,}|~{3,})", file_line)
         if opening:
             fence = opening.group(1)
-        elif re.match(r" {0,3}#{1,6}(?:[ \t]|$)", file_line):
+        elif _MARKDOWN_HEADING.match(file_line):
             if index > section_start:
                 yield section_start + 1, file_lines[section_start:index]
             section_start = index
@@ -415,7 +418,7 @@ class Grep(_WorkspaceTool):
             "result_unit": {
                 "type": "string",
                 "enum": ["line", "section"],
-                "description": "默认 line。section 只搜 .md，按相邻 # 标题切分，同节只返回一次。",
+                "description": "默认 line。section 只搜 .md，标题命中优先，同节只返回一次。",
             },
             "max_matches": {
                 "type": "integer",
@@ -471,6 +474,7 @@ class Grep(_WorkspaceTool):
     ) -> tuple[list[str], int, bool]:
         """返回 (命中行或小节, 扫描文件数, 是否触顶)。二进制与超大文件直接跳过。"""
         hits: list[str] = []
+        body_hits: list[str] = []
         scanned = 0
         for path in self._workspace.list_matching_files(base, glob):
             if return_sections and path.suffix != ".md":
@@ -490,23 +494,31 @@ class Grep(_WorkspaceTool):
                 continue
             display_path = self._workspace.get_display_path(path)
             file_lines = text.splitlines()
-            if return_sections:
-                matches = (
-                    f"{start}-{start + len(section) - 1}:\n" + "\n".join(section)
-                    for start, section in _get_markdown_sections(file_lines)
-                    if any(regex.search(file_line) for file_line in section)
-                )
-            else:
-                matches = (
-                    f"{line_number}: {file_line.strip()[:200]}"
-                    for line_number, file_line in enumerate(file_lines, 1)
-                    if regex.search(file_line)
-                )
-            for match in matches:
-                hits.append(f"{display_path}:{match}")
+            if not return_sections:
+                for line_number, file_line in enumerate(file_lines, 1):
+                    if regex.search(file_line):
+                        hits.append(f"{display_path}:{line_number}: {file_line.strip()[:200]}")
+                        if len(hits) >= max_matches:
+                            return hits, scanned, True
+                continue
+
+            for start, section in _get_markdown_sections(file_lines):
+                # 正文先命中也要继续找标题，后面的文件里可能有更相关的小节。
+                if _MARKDOWN_HEADING.match(section[0]) and regex.search(section[0]):
+                    destination = hits
+                elif len(body_hits) < max_matches and any(
+                    regex.search(file_line) for file_line in section
+                ):
+                    destination = body_hits
+                else:
+                    continue
+                end = start + len(section) - 1
+                destination.append(f"{display_path}:{start}-{end}:\n" + "\n".join(section))
                 if len(hits) >= max_matches:
                     return hits, scanned, True
-        return hits, scanned, False
+
+        hits.extend(body_hits[: max_matches - len(hits)])
+        return hits, scanned, len(hits) >= max_matches
 
 
 def make_file_tools(root: str | Path = ".") -> list[Tool]:
