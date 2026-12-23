@@ -33,7 +33,7 @@ import os
 import re
 import stat
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 from agentlab.tools.base import Tool, ToolError, ToolResult
@@ -376,11 +376,34 @@ class ListFiles(_WorkspaceTool):
         return entries, truncated
 
 
+def _get_markdown_sections(file_lines: list[str]) -> Iterator[tuple[int, list[str]]]:
+    """按相邻的 # 标题切块，返回起始行号和原文。首个标题前的文字单独成块。"""
+    section_start = 0
+    fence = ""
+    for index, file_line in enumerate(file_lines):
+        # 代码示例里的 Python 注释也可能以 "# " 开头。
+        if fence:
+            closing = re.fullmatch(r" {0,3}(`+|~+)[ \t]*", file_line)
+            if closing and closing.group(1).startswith(fence):
+                fence = ""
+            continue
+        opening = re.match(r" {0,3}(`{3,}|~{3,})", file_line)
+        if opening:
+            fence = opening.group(1)
+        elif re.match(r" {0,3}#{1,6}(?:[ \t]|$)", file_line):
+            if index > section_start:
+                yield section_start + 1, file_lines[section_start:index]
+            section_start = index
+    if section_start < len(file_lines):
+        yield section_start + 1, file_lines[section_start:]
+
+
 class Grep(_WorkspaceTool):
     name = "grep"
     can_run_in_parallel = True
     description = (
-        "在工作区内按正则搜索文本，返回 文件:行号: 内容。比逐个 read_file 快得多。"
+        "在工作区内逐行按正则搜索，默认返回 文件:行号: 内容。"
+        "需要 Markdown 原文和出处时，用 result_unit=section 返回命中小节及行号范围。"
         "没有命中时不要立刻断言不存在：先确认 pattern 的转义和 glob 是否正确。"
     )
     parameters = {
@@ -389,6 +412,11 @@ class Grep(_WorkspaceTool):
             "pattern": {"type": "string", "description": "Python 正则，例如 def\\s+\\w+"},
             "path": {"type": "string", "description": "搜索起点（目录或文件），默认 ."},
             "glob": {"type": "string", "description": "文件名过滤，如 *.py"},
+            "result_unit": {
+                "type": "string",
+                "enum": ["line", "section"],
+                "description": "默认 line。section 只搜 .md，按相邻 # 标题切分，同节只返回一次。",
+            },
             "max_matches": {
                 "type": "integer",
                 "minimum": 1,
@@ -404,6 +432,9 @@ class Grep(_WorkspaceTool):
         pattern = _get_string_argument(tool_arguments, "pattern")
         base = self._workspace.resolve_path(_get_string_argument(tool_arguments, "path", "."))
         glob = _get_string_argument(tool_arguments, "glob", "") or None
+        return_sections = _get_string_argument(tool_arguments, "result_unit", "line") == "section"
+        if return_sections and not glob:
+            glob = "*.md"
         max_matches = _get_integer_argument(tool_arguments, "max_matches", MAX_GREP_MATCHES)
 
         try:
@@ -416,7 +447,7 @@ class Grep(_WorkspaceTool):
             raise ToolError(f"路径不存在：{self._workspace.get_display_path(base)}")
 
         hits, scanned, capped = await asyncio.to_thread(
-            self._search_files, base, regex, glob, max_matches
+            self._search_files, base, regex, glob, max_matches, return_sections
         )
         if not hits:
             scope = f"glob={glob!r}" if glob else "全部文本文件"
@@ -436,12 +467,18 @@ class Grep(_WorkspaceTool):
         regex: re.Pattern[str],
         glob: str | None,
         max_matches: int,
+        return_sections: bool,
     ) -> tuple[list[str], int, bool]:
-        """返回 (命中行, 扫描文件数, 是否触顶)。二进制与超大文件直接跳过。"""
+        """返回 (命中行或小节, 扫描文件数, 是否触顶)。二进制与超大文件直接跳过。"""
         hits: list[str] = []
-        files = self._workspace.list_matching_files(base, glob)
-        for path in files:
+        scanned = 0
+        for path in self._workspace.list_matching_files(base, glob):
+            if return_sections and path.suffix != ".md":
+                continue
             try:
+                if path.is_symlink() and not path.resolve().is_relative_to(self._workspace.root):
+                    continue
+                scanned += 1
                 data = path.read_bytes()
             except OSError:
                 continue
@@ -451,15 +488,25 @@ class Grep(_WorkspaceTool):
                 text = data.decode("utf-8")
             except UnicodeDecodeError:
                 continue
-            for line_number, file_line in enumerate(text.splitlines(), 1):
-                if regex.search(file_line):
-                    snippet = file_line.strip()[:200]  # 压缩过的单行文件可能长达几万字符
-                    hits.append(
-                        f"{self._workspace.get_display_path(path)}:{line_number}: {snippet}"
-                    )
-                    if len(hits) >= max_matches:
-                        return hits, len(files), True
-        return hits, len(files), False
+            display_path = self._workspace.get_display_path(path)
+            file_lines = text.splitlines()
+            if return_sections:
+                matches = (
+                    f"{start}-{start + len(section) - 1}:\n" + "\n".join(section)
+                    for start, section in _get_markdown_sections(file_lines)
+                    if any(regex.search(file_line) for file_line in section)
+                )
+            else:
+                matches = (
+                    f"{line_number}: {file_line.strip()[:200]}"
+                    for line_number, file_line in enumerate(file_lines, 1)
+                    if regex.search(file_line)
+                )
+            for match in matches:
+                hits.append(f"{display_path}:{match}")
+                if len(hits) >= max_matches:
+                    return hits, scanned, True
+        return hits, scanned, False
 
 
 def make_file_tools(root: str | Path = ".") -> list[Tool]:
